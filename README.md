@@ -4,6 +4,8 @@ PsyberSec is a local-first cyber safety application built with React, TypeScript
 
 This repository is a learning project. Some features depend on local services or external providers, and may need configuration before they work. The project is designed to run locally; it does not include a hosted deployment setup.
 
+See [SETUP.md](SETUP.md) for separate frontend and backend instructions, including local Vite, frontend-only Docker, and full Docker Compose options.
+
 ## Requirements
 
 - Node.js `>=22.12.0`
