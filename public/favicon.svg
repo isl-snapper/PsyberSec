@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ps-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b0916" />
+      <stop offset="100%" stop-color="#05080f" />
+    </linearGradient>
+    <linearGradient id="ps-grad" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a78bfa" />
+      <stop offset="50%" stop-color="#8b5cf6" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+    <linearGradient id="ps-psi" x1="20" y1="16" x2="44" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+  </defs>
+
+  <!-- Dark squircle backdrop for crisp browser tab contrast -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#ps-bg)" stroke="url(#ps-grad)" stroke-width="2.5" />
+
+  <!-- Faceted cyber shield -->
+  <path
+    d="M32 9L50 16.5V30.5C50 42.2 42.2 50.8 32 55C21.8 50.8 14 42.2 14 30.5V16.5L32 9Z"
+    fill="rgba(139,92,246,0.12)"
+    stroke="url(#ps-grad)"
+    stroke-width="2.5"
+    stroke-linejoin="round"
+  />
+
+  <!-- Psi (Ψ) cyber-circuit glyph -->
+  <path
+    d="M32 17V46"
+    stroke="url(#ps-psi)"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <path
+    d="M21 22V28.5C21 33.8 25.8 37.5 32 37.5C38.2 37.5 43 33.8 43 28.5V22"
+    stroke="url(#ps-psi)"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Circuit terminal nodes -->
+  <circle cx="21" cy="21" r="2.3" fill="#67e8f9" />
+  <circle cx="43" cy="21" r="2.3" fill="#67e8f9" />
+  <circle cx="32" cy="17" r="2.3" fill="#e0f2fe" />
+</svg>

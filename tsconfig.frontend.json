@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] },
+    "types": ["vite/client"]
+  },
+  "include": [
+    "src/App.tsx",
+    "src/main.tsx",
+    "src/components/**/*.tsx",
+    "src/pages/**/*.tsx",
+    "src/lib/**/*.ts",
+    "src/styles/**/*.css"
+  ]
+}
