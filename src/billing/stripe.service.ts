@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import Stripe from 'stripe';
 
 // Single Stripe client instance, shared by both the checkout-creation and
@@ -13,7 +13,15 @@ import Stripe from 'stripe';
 
 @Injectable()
 export class StripeService {
-  readonly client = new Stripe(process.env.STRIPE_SECRET_KEY!);
+  private stripeClient?: Stripe;
+
+  private get client(): Stripe {
+    const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+    if (!secretKey) {
+      throw new ServiceUnavailableException('Stripe billing is disabled.');
+    }
+    return (this.stripeClient ??= new Stripe(secretKey));
+  }
 
   async createSubscriptionCheckoutSession(userId: string, successUrl: string, cancelUrl: string) {
     return this.client.checkout.sessions.create({

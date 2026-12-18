@@ -21,12 +21,12 @@ Create a service from this repository using the repository root. Railway reads `
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key |
 | `SUPABASE_SECRET_KEY` | Supabase server-side secret key |
 | `VAULT_MASTER_KEY_SALT` | Stable random 32-byte value encoded as base64 |
-| `STRIPE_SECRET_KEY` | Stripe secret key for the intended mode |
-| `STRIPE_WEBHOOK_SECRET` | Signing secret for the deployed Stripe webhook |
-| `STRIPE_PRICE_ID_PRO` | Stripe recurring price ID |
+| `STRIPE_SECRET_KEY` | Optional Stripe secret key to enable billing |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for the deployed Stripe webhook, when billing is enabled |
+| `STRIPE_PRICE_ID_PRO` | Stripe recurring price ID, when billing is enabled |
 | `GEMINI_API_KEY` | Shared Gemini key if shared AI features are enabled |
 
-Railway supplies `PORT`. Keep the vault salt stable and securely backed up because changing it prevents decryption of stored provider keys. Configure Stripe webhooks against the deployed API when enabling billing. The API initializes the Stripe client at startup and requires a Stripe secret key.
+Railway supplies `PORT`. Keep the vault salt stable and securely backed up because changing it prevents decryption of stored provider keys. Stripe is optional. Configure its variables and webhooks against the deployed API when enabling billing.
 
 ## Vercel
 
