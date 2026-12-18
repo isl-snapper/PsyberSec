@@ -15,6 +15,7 @@ const WifiSafetyPage = lazy(() => import('@/pages/wifi/WifiSafetyPage').then((m)
 const VaultPage = lazy(() => import('@/pages/vault/VaultPage'));
 import { useAuthStore } from '@/lib/auth-store';
 import { isSupabaseConfigured } from '@/lib/supabase';
+import { isHostedDeployment } from '@/lib/deployment';
 
 function PsyWorkspace() {
   const { session, loading, guest, initialize } = useAuthStore();
@@ -43,8 +44,8 @@ function PsyWorkspace() {
         <Route path="/job-offer" element={<JobOfferPage />} />
         <Route path="/file-safety" element={<FileSafetyPage />} />
         <Route path="/metadata-cleaner" element={<MetadataCleanerPage />} />
-        <Route path="/wifi-safety" element={<WifiSafetyPage />} />
-        <Route path="/speed-test" element={<SpeedTestPage />} />
+        <Route path="/wifi-safety" element={isHostedDeployment ? <Navigate to="/psy" replace /> : <WifiSafetyPage />} />
+        <Route path="/speed-test" element={isHostedDeployment ? <Navigate to="/psy" replace /> : <SpeedTestPage />} />
         <Route path="/recon" element={<ReconPage />} />
         <Route path="/vault" element={<VaultPage />} />
         <Route path="*" element={<Navigate to="/psy" replace />} />

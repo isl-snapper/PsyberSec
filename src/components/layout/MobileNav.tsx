@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { clsx } from '@/lib/clsx';
+import { isHostedDeployment } from '@/lib/deployment';
 
 // Phone-first requirement: hamburger + slide-over drawer, closed by
 // default — per the user's own stated app-wide preference. No sidebar
@@ -64,7 +65,7 @@ export function MobileNav() {
             </button>
           </div>
           <nav className="flex-1 overflow-y-auto px-3 py-3">
-            {FLAT_NAV.map(({ to, label }, i) => (
+            {FLAT_NAV.filter(({ to }) => !isHostedDeployment || (to !== '/psy/wifi-safety' && to !== '/psy/speed-test')).map(({ to, label }, i) => (
               <NavLink
                 key={to}
                 to={to}

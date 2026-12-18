@@ -6,6 +6,12 @@ This repository is a learning project. Some features depend on local services or
 
 See [SETUP.md](SETUP.md) for separate frontend and backend instructions, including local Vite, frontend-only Docker, and full Docker Compose options.
 
+## Hosted and local use
+
+The hosted web version omits Wi-Fi Safety and Speed Test because the remote backend cannot inspect your device or measure its connection. The hosted vault sends the master password to the backend for encryption and decryption. Use dummy credentials in the demo.
+
+To run the same web app on your own computer, follow [SETUP.md](SETUP.md) and start both Vite and NestJS on localhost. Wi-Fi Safety and Speed Test are available locally, subject to operating system support. Vault processing then stays on your local backend. Database storage can still be hosted if you configure Supabase that way.
+
 ## Requirements
 
 - Node.js `>=22.12.0`

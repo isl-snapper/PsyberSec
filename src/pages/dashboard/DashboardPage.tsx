@@ -28,6 +28,7 @@ import { LiveInterceptTerminal } from '@/components/dashboard/LiveInterceptTermi
 import { ThreatWaveformPanel } from '@/components/dashboard/ThreatWaveformPanel';
 import { MatrixRainOverlay } from '@/components/dashboard/MatrixRainOverlay';
 import type { RiskLevel } from '@/lib/theme';
+import { isHostedDeployment } from '@/lib/deployment';
 
 interface HistoryRow {
   id: string;
@@ -206,6 +207,20 @@ export function DashboardPage() {
       <PageSweep accentFrom="#8b5cf6" accentTo="#22d3ee" />
       <style>{DASHBOARD_OPENING_STYLES}</style>
 
+      {isHostedDeployment && (
+        <section className="rounded-xl border border-cyan/25 bg-cyan/[0.06] p-4 text-sm text-white/75">
+          <h2 className="mb-1 font-semibold text-cyan-soft">Run PsyberSec locally</h2>
+          <p>
+            Install the repository and run the frontend and backend on localhost to use Wi-Fi Safety
+            and Speed Test on your own connection. The local backend also keeps vault decryption on
+            your machine. The hosted vault sends your master password to Railway for decryption.
+          </p>
+          <a className="mt-2 inline-block text-cyan-soft underline" href="https://github.com/isl-snapper/PsyberSec/blob/main/SETUP.md">
+            View local setup instructions
+          </a>
+        </section>
+      )}
+
       {/* Top Tactical HUD Status Strip */}
       <div className="glitch-in flex flex-wrap items-center justify-between gap-3 py-2.5">
         <div className="flex items-center gap-3">
@@ -275,14 +290,16 @@ export function DashboardPage() {
               <div className="space-y-1">
                 <span className="inline-flex items-center gap-1.5 rounded bg-magenta/15 px-2 py-0.5 font-mono text-[0.65rem] uppercase tracking-widest text-magenta-soft">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-magenta" />
-                  100% Air-Gapped
+                  {isHostedDeployment ? 'Hosted mode' : 'Local mode'}
                 </span>
-                <p className="font-mono text-xs text-white/40">0 bytes exfiltrated</p>
+                <p className="font-mono text-xs text-white/40">{isHostedDeployment ? 'Remote API connected' : 'Local backend configured'}</p>
               </div>
             </div>
 
             <p className="mt-4 max-w-xl text-sm leading-relaxed text-white/60">
-              Multi-vector heuristic defense across scam messages, AST code vulnerabilities, fraudulent job offers, binary entropy, and wireless probes — executed locally inside your encrypted enclave.
+              {isHostedDeployment
+                ? 'Analyze scam messages, code, job offers, and files with the hosted PsyberSec tools.'
+                : 'Analyze scam messages, code, job offers, and files, and inspect your computer’s Wi-Fi through the local backend.'}
             </p>
 
             {/* 4-cell Cyberpunk Telemetry Strip */}
@@ -353,7 +370,7 @@ export function DashboardPage() {
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {QUICK_ACCESS.map(({ to, code, label, sub, stat, icon: Icon, color }, i) => (
+          {QUICK_ACCESS.filter(({ to }) => !isHostedDeployment || to !== '/psy/wifi-safety').map(({ to, code, label, sub, stat, icon: Icon, color }, i) => (
             <Link
               key={to}
               to={to}

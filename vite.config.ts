@@ -4,6 +4,9 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __PSYBER_HOSTED__: JSON.stringify(process.env.VERCEL === '1' || process.env.PSYBER_HOSTED === 'true'),
+  },
   resolve: {
     alias: { '@': path.resolve(__dirname, './src') },
   },

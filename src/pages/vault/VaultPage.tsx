@@ -22,6 +22,7 @@ import { GlassCard } from "@/components/primitives/GlassCard";
 import { Badge } from "@/components/primitives/Badge";
 import { EmptyState } from "@/components/primitives/EmptyState";
 import { Skeleton } from "@/components/primitives/Skeleton";
+import { isHostedDeployment } from "@/lib/deployment";
 import {
   addVaultEntry,
   deleteVaultEntry,
@@ -95,6 +96,20 @@ export default function VaultPage() {
       <div className="relative z-20 mx-auto w-full max-w-5xl px-5 py-10 sm:px-8 sm:py-14">
         <VaultHero unlocked={phase === "unlocked"} onLock={handleLock} />
 
+        {isHostedDeployment && (
+          <aside className="mt-6 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm leading-relaxed text-amber-100">
+            <p className="font-semibold">Hosted vault privacy notice</p>
+            <p className="mt-1">
+              Your master password and vault entries are processed by the Railway backend for encryption
+              and decryption. Run the frontend and backend on localhost to keep that processing on your
+              own machine. Both modes use server-side encryption, so avoid storing real credentials in the demo.
+            </p>
+            <a className="mt-2 inline-block underline" href="https://github.com/isl-snapper/PsyberSec/blob/main/SETUP.md">
+              View local setup instructions
+            </a>
+          </aside>
+        )}
+
         {phase === "checking" && (
           <div className="mt-10 space-y-3">
             <Skeleton className="h-24 w-full rounded-2xl" />
@@ -141,14 +156,14 @@ function VaultHero({ unlocked, onLock }: { unlocked: boolean; onLock: () => void
       <div>
         <div className="psv-eyebrow mb-3 inline-flex items-center gap-2 text-[11px] tracking-[0.35em] text-cyan-300/70">
           <Fingerprint size={14} className="text-violet-400" />
-          ENCRYPTED LOCAL STORE
+          ENCRYPTED VAULT
         </div>
         <h1 className="psv-glitch-title text-5xl font-black leading-[0.95] tracking-tight sm:text-6xl">
           <span data-text="PASSWORD VAULT">PASSWORD VAULT</span>
         </h1>
         <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-400">
-          Entries are decrypted only in this session, in memory. Nothing you type here —
-          your master password or a decrypted entry — is ever written to disk, storage, or a URL.
+          Entries are encrypted in the database. Your backend processes the master password and
+          decrypts entries when you unlock the vault.
         </p>
       </div>
 

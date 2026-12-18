@@ -1,5 +1,13 @@
 # Setup
 
+## Local web version
+
+Run both the Vite frontend and NestJS backend on your computer for Wi-Fi Safety, Speed Test, and local vault processing. Set `VITE_API_BASE_URL=http://localhost:3000` and `WEB_ORIGIN=http://localhost:5173` in your local `.env`. Configure Supabase as described below, then run `npm run dev` and `npm run backend:dev` in separate terminals. Open `http://localhost:5173`.
+
+The Wi-Fi check reads the machine running NestJS and depends on OS support and permissions. Speed Test measures that machine’s connection to Cloudflare. Vault encryption and decryption run in the local backend; database storage follows your Supabase configuration. Hosted Vercel builds hide the Wi-Fi pages, and Railway disables their API endpoints.
+
+For another hosting platform, set `PSYBER_HOSTED=true` in the frontend build environment and the backend environment to apply the same limits.
+
 Choose the setup path that matches what you want to run. A single dependency install from the repository root provides the packages used by both the frontend and backend:
 
 ```bash

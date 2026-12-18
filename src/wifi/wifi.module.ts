@@ -41,7 +41,9 @@ import { SpeedTestController } from './speed-test.controller';
 // major OSes.
 
 @Module({
-  controllers: [WifiSafetyController, SpeedTestController],
+  controllers: process.env.RAILWAY_PROJECT_ID || process.env.PSYBER_HOSTED === 'true'
+    ? []
+    : [WifiSafetyController, SpeedTestController],
   providers: [WifiSafetyService, WifiHistoryService, SpeedTestService],
 })
 export class WifiModule {}

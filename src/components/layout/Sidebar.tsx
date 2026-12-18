@@ -17,6 +17,7 @@ import {
 import { PsyberLogo } from '@/components/cyber/PsyberLogo';
 import { useAuthStore } from '@/lib/auth-store';
 import { clsx } from '@/lib/clsx';
+import { isHostedDeployment } from '@/lib/deployment';
 
 const NAV_GROUPS = [
   {
@@ -86,7 +87,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
               {group.label}
             </p>
             <div className="space-y-0.5">
-              {group.items.map(({ to, label, icon: Icon }) => (
+            {group.items.filter(({ to }) => !isHostedDeployment || (to !== '/psy/wifi-safety' && to !== '/psy/speed-test')).map(({ to, label, icon: Icon }) => (
                 <NavLink
                   key={to}
                   to={to}
