@@ -18,7 +18,7 @@ export function SpeedTestPage() {
   const isBusy = status === 'running';
 
   const start = useCallback(async () => {
-    if (status === 'running' || status === 'settling') return;
+    if (status === 'running') return;
     setStatus('running');
     setResult(null);
     setErrorMessage(null);
