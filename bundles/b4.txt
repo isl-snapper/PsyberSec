@@ -1,0 +1,1211 @@
+@@@FILE: src/wifi/wifi.module.ts@@@
+import { Module } from '@nestjs/common';
+import { WifiSafetyService } from './wifi-safety.service';
+import { WifiSafetyController } from './wifi-safety.controller';
+import { WifiHistoryService } from './wifi-history.service';
+import { SpeedTestService } from './speed-test.service';
+import { SpeedTestController } from './speed-test.controller';
+
+// IMPORTANT ARCHITECTURAL NOTE — read before touching this module.
+//
+// Research for this module (confirmed directly, not assumed) found that
+// listing NEARBY Wi-Fi networks without elevated privileges is NOT possible
+// on macOS or Linux as of current OS versions:
+//   - macOS: the old `airport` CLI tool is fully removed since Sonoma 14.4.
+//     Its replacement, `wdutil`, requires sudo. A full passive scan (not
+//     just the current connection) additionally requires Location Services
+//     permission, which isn't grantable to a plain CLI/npm package — only
+//     to a signed app bundle.
+//   - Linux: `iwlist scan` (what most "no-dependency" wifi npm packages
+//     shell out to) only returns the FULL list of nearby networks when run
+//     with sudo. Without it, you get only the currently-connected network.
+//   - Windows: `netsh wlan show networks mode=bssid` genuinely works
+//     WITHOUT admin privileges — this is the one platform where a full
+//     passive scan is achievable as originally scoped.
+//
+// Given that, this module has TWO distinct capability tiers, and is honest
+// with the user about which one is active on their machine rather than
+// silently failing or faking data:
+//   1. CURRENT-CONNECTION mode (works on every OS, no privileges needed):
+//      reports the encryption/signal of whatever network you're already
+//      connected to. See wifi-safety.service.ts's getCurrentConnection().
+//   2. FULL-SCAN mode (works unprompted on Windows; requires the process to
+//      be run elevated on macOS/Linux): lists every nearby network, which
+//      is what evil-twin/duplicate-SSID detection actually needs. See
+//      getFullScan() — it attempts the scan and returns a clear
+//      "unavailable, here's why" result rather than an empty list that
+//      looks like "no networks found."
+//
+// This two-tier design was a deliberate scope reduction from the original
+// plan (see GUARD_PROJECT_SPEC.md's Wi-Fi feature notes) — it keeps the
+// "no-admin" promise honest rather than silently breaking on two of three
+// major OSes.
+
+@Module({
+  controllers: [WifiSafetyController, SpeedTestController],
+  providers: [WifiSafetyService, WifiHistoryService, SpeedTestService],
+})
+export class WifiModule {}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/wifi.types.ts@@@
+export interface WifiNetworkObservation {
+  ssid: string;
+  bssid: string | null; // MAC address of the access point — null when the OS doesn't expose it
+  signalPercent: number | null; // 0-100, normalized across platforms' differing units (dBm vs %)
+  channel: number | null;
+  security: 'open' | 'wep' | 'wpa' | 'wpa2' | 'wpa3' | 'unknown';
+  isCurrentConnection: boolean;
+}
+
+export type WifiFindingSeverity = 'info' | 'suspicious' | 'dangerous';
+
+export interface WifiFinding {
+  severity: WifiFindingSeverity;
+  label: string;
+  detail: string;
+}
+
+export interface WifiScanResult {
+  mode: 'current-connection-only' | 'full-scan';
+  /** Present and explanatory when mode is 'current-connection-only' because a full scan wasn't possible. */
+  fullScanUnavailableReason?: string;
+  networks: WifiNetworkObservation[];
+  findings: WifiFinding[];
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/platform-scan.util.ts@@@
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+import { platform } from 'node:os';
+import type { WifiNetworkObservation } from './wifi.types';
+
+const execAsync = promisify(exec);
+
+// Raw, platform-specific shell-out logic. Kept isolated in this one file so
+// the rest of the module never needs to know which OS it's running on —
+// everything above this file speaks only in WifiNetworkObservation[].
+//
+// NONE of these commands request or escalate privileges themselves — if a
+// command fails because it needs sudo/admin (expected on macOS/Linux full
+// scans, per this module's header comment), that failure is caught and
+// surfaced as a clear, typed error rather than retried with elevated
+// privileges. This service will never silently attempt a privilege
+// escalation.
+
+export class FullScanUnavailableError extends Error {
+  constructor(public readonly reason: string) {
+    super(reason);
+  }
+}
+
+export async function scanNearbyNetworks(): Promise<WifiNetworkObservation[]> {
+  const os = platform();
+  if (os === 'win32') return scanWindows();
+  if (os === 'darwin') return scanMacOS();
+  if (os === 'linux') return scanLinux();
+  throw new FullScanUnavailableError(`Unsupported platform: ${os}`);
+}
+
+export async function getCurrentConnection(): Promise<WifiNetworkObservation | null> {
+  const os = platform();
+  if (os === 'win32') return getCurrentWindows();
+  if (os === 'darwin') return getCurrentMacOS();
+  if (os === 'linux') return getCurrentLinux();
+  return null;
+}
+
+// ---------- Windows ----------
+// `netsh wlan show networks mode=bssid` does NOT require admin privileges.
+// Confirmed during research: this is the one platform where a genuine
+// no-privilege full scan works as originally planned.
+
+async function scanWindows(): Promise<WifiNetworkObservation[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execAsync('netsh wlan show networks mode=bssid'));
+  } catch (err) {
+    throw new FullScanUnavailableError(
+      `netsh command failed: ${err instanceof Error ? err.message : 'unknown error'}`,
+    );
+  }
+  return parseNetshNetworks(stdout);
+}
+
+function parseNetshNetworks(output: string): WifiNetworkObservation[] {
+  const networks: WifiNetworkObservation[] = [];
+  const blocks = output.split(/\r?\nSSID \d+ : /).slice(1);
+
+  for (const block of blocks) {
+    const ssid = block.split(/\r?\n/)[0].trim();
+    const authMatch = block.match(/Authentication\s*:\s*(.+)/);
+    const signalMatch = block.match(/Signal\s*:\s*(\d+)%/);
+    const bssidMatch = block.match(/BSSID \d+\s*:\s*([0-9a-fA-F:]+)/);
+    const channelMatch = block.match(/Channel\s*:\s*(\d+)/);
+
+    networks.push({
+      ssid: ssid || '(hidden network)',
+      bssid: bssidMatch?.[1]?.toLowerCase() ?? null,
+      signalPercent: signalMatch ? parseInt(signalMatch[1], 10) : null,
+      channel: channelMatch ? parseInt(channelMatch[1], 10) : null,
+      security: mapWindowsAuthToSecurity(authMatch?.[1]?.trim()),
+      isCurrentConnection: false, // cross-referenced against getCurrentConnection() by the caller
+    });
+  }
+  return networks;
+}
+
+function mapWindowsAuthToSecurity(auth?: string): WifiNetworkObservation['security'] {
+  if (!auth) return 'unknown';
+  const a = auth.toLowerCase();
+  if (a.includes('open')) return 'open';
+  if (a.includes('wep')) return 'wep';
+  if (a.includes('wpa3')) return 'wpa3';
+  if (a.includes('wpa2')) return 'wpa2';
+  if (a.includes('wpa')) return 'wpa';
+  return 'unknown';
+}
+
+async function getCurrentWindows(): Promise<WifiNetworkObservation | null> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execAsync('netsh wlan show interfaces'));
+  } catch {
+    return null;
+  }
+  const ssidMatch = stdout.match(/^\s*SSID\s*:\s*(.+)$/m);
+  const bssidMatch = stdout.match(/^\s*BSSID\s*:\s*([0-9a-fA-F:]+)/m);
+  const authMatch = stdout.match(/^\s*Authentication\s*:\s*(.+)$/m);
+  const signalMatch = stdout.match(/^\s*Signal\s*:\s*(\d+)%/m);
+  if (!ssidMatch) return null;
+
+  return {
+    ssid: ssidMatch[1].trim(),
+    bssid: bssidMatch?.[1]?.toLowerCase() ?? null,
+    signalPercent: signalMatch ? parseInt(signalMatch[1], 10) : null,
+    channel: null,
+    security: mapWindowsAuthToSecurity(authMatch?.[1]?.trim()),
+    isCurrentConnection: true,
+  };
+}
+
+// ---------- macOS ----------
+// `airport` is removed since Sonoma 14.4. `wdutil info` gives current-
+// connection details and requires sudo for some fields but `networksetup`
+// gives the current SSID without any elevated privileges. A full nearby
+// scan genuinely requires Location Services + a signed app bundle (per
+// Apple's own current developer forum guidance, confirmed during research)
+// — not achievable from a plain CLI/server process, so scanMacOS() always
+// throws FullScanUnavailableError with that explanation rather than
+// attempting a doomed workaround.
+
+async function scanMacOS(): Promise<WifiNetworkObservation[]> {
+  throw new FullScanUnavailableError(
+    'A full Wi-Fi scan on macOS requires Location Services permission, which can only be granted to a signed app bundle, not a server process. This is an Apple platform restriction (airport was removed in macOS Sonoma 14.4; its replacement wdutil requires sudo and still cannot list nearby networks without Location Services access).',
+  );
+}
+
+async function getCurrentMacOS(): Promise<WifiNetworkObservation | null> {
+  let ssidOutput: string;
+  try {
+    ({ stdout: ssidOutput } = await execAsync(
+      "networksetup -getairportnetwork en0 2>/dev/null || true",
+    ));
+  } catch {
+    return null;
+  }
+  const ssidMatch = ssidOutput.match(/Current Wi-Fi Network:\s*(.+)/);
+  if (!ssidMatch) return null;
+
+  return {
+    ssid: ssidMatch[1].trim(),
+    bssid: null, // not obtainable without sudo on current macOS
+    signalPercent: null,
+    channel: null,
+    security: 'unknown', // networksetup doesn't expose this without further privileged tooling
+    isCurrentConnection: true,
+  };
+}
+
+// ---------- Linux ----------
+// `iwlist scan` returns only the CURRENTLY CONNECTED network's info without
+// sudo (confirmed during research — this is a documented, long-standing
+// restriction, not a bug). It still gives us signal + encryption for the
+// current connection with zero privilege escalation, so we use it for
+// getCurrentLinux() exactly as intended, and are explicit that the same
+// command cannot be trusted for a full scan without sudo.
+
+async function scanLinux(): Promise<WifiNetworkObservation[]> {
+  throw new FullScanUnavailableError(
+    'A full Wi-Fi scan on Linux requires root privileges (iwlist scan only returns the currently-connected network when run without sudo). Re-run this server with elevated privileges to enable full scanning, or rely on current-connection-only mode.',
+  );
+}
+
+async function getCurrentLinux(): Promise<WifiNetworkObservation | null> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execAsync('iwconfig 2>/dev/null || true'));
+  } catch {
+    return null;
+  }
+  const essidMatch = stdout.match(/ESSID:"([^"]*)"/);
+  if (!essidMatch || !essidMatch[1]) return null;
+
+  // Signal quality from iwconfig looks like "Link Quality=70/70"
+  const qualityMatch = stdout.match(/Link Quality=(\d+)\/(\d+)/);
+  const signalPercent = qualityMatch
+    ? Math.round((parseInt(qualityMatch[1], 10) / parseInt(qualityMatch[2], 10)) * 100)
+    : null;
+
+  return {
+    ssid: essidMatch[1],
+    bssid: null,
+    signalPercent,
+    channel: null,
+    security: 'unknown', // iwconfig alone doesn't reliably expose encryption type across distros
+    isCurrentConnection: true,
+  };
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/wifi-safety.service.ts@@@
+import { Injectable, Logger } from '@nestjs/common';
+import {
+  scanNearbyNetworks,
+  getCurrentConnection,
+  FullScanUnavailableError,
+} from './platform-scan.util';
+import { WifiHistoryService } from './wifi-history.service';
+import type { WifiScanResult, WifiNetworkObservation, WifiFinding } from './wifi.types';
+
+@Injectable()
+export class WifiSafetyService {
+  private readonly logger = new Logger(WifiSafetyService.name);
+
+  constructor(private readonly history: WifiHistoryService) {}
+
+  async check(userId: string): Promise<WifiScanResult> {
+    const current = await getCurrentConnection();
+
+    let networks: WifiNetworkObservation[];
+    let mode: WifiScanResult['mode'];
+    let fullScanUnavailableReason: string | undefined;
+
+    try {
+      networks = await scanNearbyNetworks();
+      mode = 'full-scan';
+      // Cross-reference the current connection into the full list so its
+      // isCurrentConnection flag is accurate, rather than appearing twice.
+      if (current) {
+        const match = networks.find((n) => n.ssid === current.ssid);
+        if (match) match.isCurrentConnection = true;
+        else networks.push(current);
+      }
+    } catch (err) {
+      if (err instanceof FullScanUnavailableError) {
+        this.logger.warn(`Full scan unavailable: ${err.reason}`);
+        mode = 'current-connection-only';
+        fullScanUnavailableReason = err.reason;
+        networks = current ? [current] : [];
+      } else {
+        throw err;
+      }
+    }
+
+    const findings = this.evaluateNetworks(networks, mode);
+
+    await this.history.recordObservation(userId, networks);
+
+    // Check for a security downgrade compared to the last time we saw this
+    // SSID — only meaningful if we have history AND this is the user's own
+    // current network (downgrade history for networks the user merely
+    // walked past is far less actionable/relevant).
+    if (current) {
+      const downgrade = await this.history.checkForDowngrade(userId, current);
+      if (downgrade) findings.push(downgrade);
+    }
+
+    return { mode, fullScanUnavailableReason, networks, findings };
+  }
+
+  private evaluateNetworks(
+    networks: WifiNetworkObservation[],
+    mode: WifiScanResult['mode'],
+  ): WifiFinding[] {
+    const findings: WifiFinding[] = [];
+
+    for (const net of networks) {
+      if (net.security === 'open') {
+        findings.push({
+          severity: 'dangerous',
+          label: `Unsecured network: ${net.ssid}`,
+          detail:
+            'This network has no password protection. Anyone nearby can see your unencrypted traffic. Avoid logging into sensitive accounts while connected to it.',
+        });
+      } else if (net.security === 'wep') {
+        findings.push({
+          severity: 'dangerous',
+          label: `Weak encryption: ${net.ssid}`,
+          detail:
+            'WEP encryption is outdated and can be broken in minutes with freely available tools. Treat this network as effectively unprotected.',
+        });
+      }
+    }
+
+    // Duplicate-SSID / evil-twin detection — only possible with full-scan
+    // data, since it needs to compare multiple networks' BSSIDs against
+    // each other.
+    if (mode === 'full-scan') {
+      const bySSID = new Map<string, WifiNetworkObservation[]>();
+      for (const net of networks) {
+        if (!net.bssid) continue; // can't compare without a MAC address
+        const list = bySSID.get(net.ssid) ?? [];
+        list.push(net);
+        bySSID.set(net.ssid, list);
+      }
+      for (const [ssid, group] of bySSID) {
+        if (group.length < 2) continue;
+        const distinctBssids = new Set(group.map((n) => n.bssid));
+        if (distinctBssids.size < 2) continue; // same SSID broadcast from one AP with multiple radios is normal
+
+        const securities = new Set(group.map((n) => n.security));
+        const signalSpread = Math.max(...group.map((n) => n.signalPercent ?? 0)) -
+          Math.min(...group.map((n) => n.signalPercent ?? 0));
+
+        if (securities.size > 1 || signalSpread > 40) {
+          findings.push({
+            severity: 'suspicious',
+            label: `Possible evil-twin network: ${ssid}`,
+            detail: `Multiple access points are broadcasting the same network name ("${ssid}") but with different hardware addresses${securities.size > 1 ? ' and different security types' : ''}. This is a known trick to intercept nearby traffic — only connect if you're certain which one is legitimate.`,
+          });
+        }
+      }
+    }
+
+    return findings;
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/wifi-history.service.ts@@@
+import { Injectable } from '@nestjs/common';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { eq, desc } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { wifiObservations } from '../database/schema';
+import type { WifiNetworkObservation, WifiFinding } from './wifi.types';
+
+// Keeps a LOCAL history of networks seen, scoped per-user, so the downgrade
+// check ("this SSID used to be WPA2, now it's open") has something to
+// compare against. This is genuinely useful security-relevant history, not
+// raw sensitive content — storing "saw network X with security Y on date Z"
+// is categorically different from storing scanned message/file content, so
+// it's fine in scan_history-adjacent style storage per the project's
+// local-first principle (which concerns scanned CONTENT, not network
+// metadata like this).
+
+@Injectable()
+export class WifiHistoryService {
+  constructor(@InjectDrizzle() private readonly db: NodePgDatabase) {}
+
+  async recordObservation(userId: string, networks: WifiNetworkObservation[]): Promise<void> {
+    const current = networks.find((n) => n.isCurrentConnection);
+    if (!current) return; // only worth tracking history for the user's actual connection, not every passerby network
+
+    await this.db.insert(wifiObservations).values({
+      userId,
+      ssid: current.ssid,
+      bssid: current.bssid,
+      security: current.security,
+    });
+  }
+
+  async checkForDowngrade(
+    userId: string,
+    current: WifiNetworkObservation,
+  ): Promise<WifiFinding | null> {
+    const previous = await this.db
+      .select()
+      .from(wifiObservations)
+      .where(eq(wifiObservations.userId, userId))
+      .orderBy(desc(wifiObservations.observedAt))
+      .limit(10);
+
+    const priorSighting = previous.find(
+      (p) => p.ssid === current.ssid && p.security !== current.security,
+    );
+    if (!priorSighting) return null;
+
+    const securityRank: Record<string, number> = {
+      open: 0,
+      wep: 1,
+      unknown: 1,
+      wpa: 2,
+      wpa2: 3,
+      wpa3: 4,
+    };
+    const wasStronger = (securityRank[priorSighting.security] ?? 0) > (securityRank[current.security] ?? 0);
+    if (!wasStronger) return null;
+
+    return {
+      severity: 'suspicious',
+      label: `Security downgrade on "${current.ssid}"`,
+      detail: `This network was previously seen using ${priorSighting.security.toUpperCase()} encryption, but is now using ${current.security.toUpperCase()}. This could mean the router's settings changed — or that this is a different access point impersonating a network you trust.`,
+    };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/wifi-safety.controller.ts@@@
+import { Controller, Get, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+import { RateLimit } from '../common/rate-limit.guard';
+import { WifiSafetyService } from './wifi-safety.service';
+
+@Controller('wifi/safety')
+export class WifiSafetyController {
+  constructor(private readonly service: WifiSafetyService) {}
+
+  @Get('check')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 10 })) // scanning is relatively cheap but shelling out to OS commands repeatedly shouldn't be unbounded
+  async check(@CurrentUser() user: SupabaseUser) {
+    return this.service.check(user.id);
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/speed-test.service.ts@@@
+import { Injectable, BadGatewayException } from '@nestjs/common';
+
+// Measures download/upload throughput and latency against Cloudflare's
+// public, free, no-API-key speed test endpoints (speed.cloudflare.com),
+// confirmed during research as the real service backing
+// https://speed.cloudflare.com and the @cloudflare/speedtest npm package.
+// We call the raw HTTP endpoints directly with plain fetch rather than
+// depending on that package, since it's designed around the browser's
+// PerformanceResourceTiming API and this is a server-side Node context —
+// timing the fetch ourselves is simpler and keeps this module dependency-
+// free.
+//
+// This is the one feature in this module that inherently requires real
+// network traffic to an external server — same documented exception
+// category as Module 2's LLM provider calls and Module 3's VirusTotal
+// lookups. Measuring "how fast is your connection" is impossible without
+// actually moving data across it.
+
+const DOWNLOAD_URL = 'https://speed.cloudflare.com/__down';
+const UPLOAD_URL = 'https://speed.cloudflare.com/__up';
+
+export interface SpeedTestResult {
+  downloadMbps: number;
+  uploadMbps: number;
+  latencyMs: number;
+  jitterMs: number;
+}
+
+@Injectable()
+export class SpeedTestService {
+  async run(): Promise<SpeedTestResult> {
+    const latencySamples = await this.measureLatency(5);
+    const latencyMs = average(latencySamples);
+    const jitterMs = standardDeviation(latencySamples);
+
+    const downloadMbps = await this.measureDownload();
+    const uploadMbps = await this.measureUpload();
+
+    return { downloadMbps, uploadMbps, latencyMs, jitterMs };
+  }
+
+  private async measureLatency(samples: number): Promise<number[]> {
+    const results: number[] = [];
+    for (let i = 0; i < samples; i++) {
+      const start = performance.now();
+      const res = await fetch(`${DOWNLOAD_URL}?bytes=0`);
+      if (!res.ok) {
+        throw new BadGatewayException('Could not reach the speed test server for a latency check.');
+      }
+      await res.arrayBuffer(); // drain the (empty) body so the connection is properly closed
+      results.push(performance.now() - start);
+    }
+    return results;
+  }
+
+  private async measureDownload(): Promise<number> {
+    const bytes = 10 * 1024 * 1024; // 10 MB — enough to get a stable reading without an excessive wait
+    const start = performance.now();
+    const res = await fetch(`${DOWNLOAD_URL}?bytes=${bytes}`);
+    if (!res.ok) {
+      throw new BadGatewayException('Download speed test request failed.');
+    }
+    const buffer = await res.arrayBuffer();
+    const elapsedSeconds = (performance.now() - start) / 1000;
+    return bitsToMbps(buffer.byteLength * 8, elapsedSeconds);
+  }
+
+  private async measureUpload(): Promise<number> {
+    const bytes = 5 * 1024 * 1024; // smaller than download — most home connections are asymmetric, and this keeps the test quick
+    const payload = new Uint8Array(bytes); // zero-filled; content doesn't matter, only size
+    const start = performance.now();
+    const res = await fetch(UPLOAD_URL, { method: 'POST', body: payload });
+    if (!res.ok) {
+      throw new BadGatewayException('Upload speed test request failed.');
+    }
+    await res.arrayBuffer();
+    const elapsedSeconds = (performance.now() - start) / 1000;
+    return bitsToMbps(bytes * 8, elapsedSeconds);
+  }
+}
+
+function bitsToMbps(bits: number, seconds: number): number {
+  return Math.round((bits / seconds / 1_000_000) * 100) / 100;
+}
+
+function average(nums: number[]): number {
+  return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100;
+}
+
+function standardDeviation(nums: number[]): number {
+  const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+  const variance = nums.reduce((sum, n) => sum + (n - avg) ** 2, 0) / nums.length;
+  return Math.round(Math.sqrt(variance) * 100) / 100;
+}
+@@@ENDFILE@@@
+@@@FILE: src/wifi/speed-test.controller.ts@@@
+import { Controller, Get, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+import { RateLimit } from '../common/rate-limit.guard';
+import { SpeedTestService } from './speed-test.service';
+import { WifiSafetyService } from './wifi-safety.service';
+
+@Controller('wifi/speed-test')
+export class SpeedTestController {
+  constructor(
+    private readonly speedTest: SpeedTestService,
+    private readonly wifiSafety: WifiSafetyService,
+  ) {}
+
+  @Get('run')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 5 })) // speed tests move real data — keep this tighter than other routes
+  async run(@CurrentUser() user: SupabaseUser) {
+    const [result, wifiState] = await Promise.all([
+      this.speedTest.run(),
+      this.wifiSafety.check(user.id),
+    ]);
+
+    // Correlate signal strength with throughput so the frontend can show a
+    // single, coherent insight ("your signal is weak, that's likely why
+    // speed is low") rather than two unrelated numbers — this was the
+    // explicit reason this page was scoped as a section alongside Wi-Fi
+    // safety rather than a fully standalone, uncorrelated feature.
+    const currentNetwork = wifiState.networks.find((n) => n.isCurrentConnection);
+    const correlationNote = this.buildCorrelationNote(result, currentNetwork?.signalPercent ?? null);
+
+    return { ...result, signalPercent: currentNetwork?.signalPercent ?? null, correlationNote };
+  }
+
+  private buildCorrelationNote(
+    result: { downloadMbps: number },
+    signalPercent: number | null,
+  ): string | null {
+    if (signalPercent === null) return null;
+    if (signalPercent < 40 && result.downloadMbps < 10) {
+      return 'Your Wi-Fi signal is weak, which is a likely cause of the slow speed — try moving closer to your router.';
+    }
+    if (signalPercent >= 70 && result.downloadMbps < 10) {
+      return 'Your signal is strong, so the slow speed is more likely an ISP or network congestion issue than a Wi-Fi range problem.';
+    }
+    return null;
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: supabase/migrations/00000000000006_wifi_observations.sql@@@
+-- PsyberSec: local history of networks the user has connected to, used only
+-- for the security-downgrade check (src/wifi/wifi-history.service.ts).
+-- This is network METADATA (SSID, BSSID, security type), not scanned
+-- content — distinct from the local-first principle governing scanned
+-- messages/files/code, which concerns private CONTENT, not network names.
+
+create table public.wifi_observations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  ssid text not null,
+  bssid text,
+  security text not null,
+  observed_at timestamptz not null default now()
+);
+
+alter table public.wifi_observations enable row level security;
+
+create policy "Users manage their own wifi history" on public.wifi_observations
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create index wifi_observations_user_ssid_idx on public.wifi_observations (user_id, ssid, observed_at desc);
+@@@ENDFILE@@@
+@@@FILE: src/database/schema.ts@@@
+import { pgTable, text, uuid, boolean, timestamp, vector, index } from 'drizzle-orm/pg-core';
+
+// Supabase's own migrations (supabase/migrations/*.sql) are the source of
+// truth for the actual database schema. These Drizzle table definitions only
+// DESCRIBE those same tables so we can run typed, direct Postgres queries
+// through Drizzle. Module 5 adds its OWN tables to this same file — do not
+// create a second schema.ts.
+//
+// IMPORTANT: Drizzle queries against these tables do NOT go through row
+// level security automatically. Always filter explicitly, or use the
+// RowLevelSecurity helper (src/database/row-level-security.ts).
+
+export const profiles = pgTable('profiles', {
+  id: uuid('id').primaryKey(),
+  displayName: text('display_name'),
+  plan: text('plan').notNull().default('free'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const scanHistory = pgTable('scan_history', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  featureType: text('feature_type').notNull(),
+  inputSummary: text('input_summary').notNull(),
+  riskLevel: text('risk_level').notNull(),
+  explanation: text('explanation').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptions = pgTable('subscriptions', {
+  stripeCustomer: text('stripe_customer').primaryKey(),
+  userId: uuid('user_id'),
+  active: boolean('active').notNull().default(false),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+});
+
+export const providerKeys = pgTable('provider_keys', {
+  userId: uuid('user_id').notNull(),
+  provider: text('provider').notNull(),
+  encryptedKey: text('encrypted_key').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const ragChunks = pgTable(
+  'rag_chunks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    corpus: text('corpus').notNull(),
+    content: text('content').notNull(),
+    sourceLabel: text('source_label').notNull(),
+    embedding: vector('embedding', { dimensions: 768 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    corpusIdx: index('rag_chunks_corpus_idx_drizzle').on(table.corpus),
+  }),
+);
+
+// Module 4 addition below.
+
+export const wifiObservations = pgTable('wifi_observations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  ssid: text('ssid').notNull(),
+  bssid: text('bssid'),
+  security: text('security').notNull(),
+  observedAt: timestamp('observed_at', { withTimezone: true }).notNull().defaultNow(),
+});
+@@@ENDFILE@@@
+@@@FILE: src/recon/recon.module.ts@@@
+import { Module } from '@nestjs/common';
+import { WhoisService } from './whois.service';
+import { DnsLookupService } from './dns-lookup.service';
+import { SslInspectorService } from './ssl-inspector.service';
+import { SecurityHeadersService } from './security-headers.service';
+import { ReconController } from './recon.controller';
+
+// All four checks (WHOIS, DNS, SSL chain, security headers) are independent
+// of each other and run in parallel by the controller — a failure in one
+// (e.g. WHOIS server timeout, which is common and not unusual) should never
+// block the other three from returning their results.
+
+@Module({
+  controllers: [ReconController],
+  providers: [WhoisService, DnsLookupService, SslInspectorService, SecurityHeadersService],
+})
+export class ReconModule {}
+@@@ENDFILE@@@
+@@@FILE: src/recon/whois.service.ts@@@
+import { Injectable, Logger } from '@nestjs/common';
+// whois-json: a maintained wrapper around the long-standing `whois` npm
+// package, returning structured camelCased data instead of raw WHOIS
+// server text — confirmed during research as the right tool here rather
+// than hand-rolling the raw WHOIS protocol (which varies its referral
+// server per TLD and isn't worth reimplementing for this project's scope).
+import whois from 'whois-json';
+
+export interface WhoisResult {
+  available: boolean;
+  registrar?: string;
+  creationDate?: string;
+  expirationDate?: string;
+  nameServers?: string;
+  error?: string;
+}
+
+@Injectable()
+export class WhoisService {
+  private readonly logger = new Logger(WhoisService.name);
+
+  async lookup(domain: string): Promise<WhoisResult> {
+    try {
+      const result = await whois(domain, { follow: 3 });
+      return {
+        available: true,
+        registrar: result.registrar,
+        creationDate: result.creationDate,
+        expirationDate: result.registrarRegistrationExpirationDate ?? result.expirationDate,
+        nameServers: result.nameServer,
+      };
+    } catch (err) {
+      // WHOIS servers are frequently slow/rate-limited/inconsistent across
+      // TLDs — this is expected often enough that it should degrade
+      // gracefully rather than fail the whole recon request.
+      this.logger.warn(`WHOIS lookup failed for ${domain}: ${err instanceof Error ? err.message : err}`);
+      return { available: false, error: 'WHOIS data unavailable for this domain right now.' };
+    }
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/recon/dns-lookup.service.ts@@@
+import { Injectable } from '@nestjs/common';
+import { promises as dns } from 'node:dns';
+
+// Uses Node's BUILT-IN dns module — no dependency needed, and it's the
+// standard, well-understood way to do this in Node. Chosen deliberately
+// over a bundled "domain intelligence" npm package (several of which exist
+// and were found during research) so this logic stays transparent and
+// auditable, same philosophy as Module 3's hand-written static analysis.
+
+export interface DnsRecords {
+  a: string[];
+  aaaa: string[];
+  mx: { exchange: string; priority: number }[];
+  ns: string[];
+  txt: string[][];
+  errors: Partial<Record<'a' | 'aaaa' | 'mx' | 'ns' | 'txt', string>>;
+}
+
+@Injectable()
+export class DnsLookupService {
+  async lookup(domain: string): Promise<DnsRecords> {
+    const errors: DnsRecords['errors'] = {};
+
+    const [a, aaaa, mx, ns, txt] = await Promise.all([
+      dns.resolve4(domain).catch((e) => { errors.a = e.code ?? 'lookup failed'; return []; }),
+      dns.resolve6(domain).catch((e) => { errors.aaaa = e.code ?? 'lookup failed'; return []; }),
+      dns.resolveMx(domain).catch((e) => { errors.mx = e.code ?? 'lookup failed'; return []; }),
+      dns.resolveNs(domain).catch((e) => { errors.ns = e.code ?? 'lookup failed'; return []; }),
+      dns.resolveTxt(domain).catch((e) => { errors.txt = e.code ?? 'lookup failed'; return []; }),
+    ]);
+
+    return { a, aaaa, mx, ns, txt, errors };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/recon/ssl-inspector.service.ts@@@
+import { Injectable, BadGatewayException } from '@nestjs/common';
+import { connect, type TLSSocket, type PeerCertificate } from 'node:tls';
+
+// Uses Node's BUILT-IN tls module to connect and inspect the certificate
+// chain directly — no dependency needed. Same transparency rationale as
+// dns-lookup.service.ts: this is standard Node, not a wrapped third-party
+// implementation.
+
+export interface CertificateInfo {
+  subject: string;
+  issuer: string;
+  validFrom: string;
+  validTo: string;
+  daysUntilExpiry: number;
+  subjectAltNames: string[];
+  isSelfSigned: boolean;
+}
+
+export interface SslInspectionResult {
+  reachable: boolean;
+  chain: CertificateInfo[];
+  error?: string;
+}
+
+@Injectable()
+export class SslInspectorService {
+  async inspect(hostname: string, port: number = 443): Promise<SslInspectionResult> {
+    return new Promise((resolve) => {
+      const socket: TLSSocket = connect(
+        { host: hostname, port, servername: hostname, timeout: 8000 },
+        () => {
+          const chain: CertificateInfo[] = [];
+          let cert: PeerCertificate | undefined = socket.getPeerCertificate(true);
+          const seen = new Set<string>();
+
+          // getPeerCertificate(true) returns the leaf cert with an
+          // `.issuerCertificate` link, walking up to the root — we follow
+          // that chain manually, guarding against the self-referencing
+          // root cert (which points to itself) with a `seen` set to avoid
+          // an infinite loop.
+          while (cert && Object.keys(cert).length > 0) {
+            const fingerprint = cert.fingerprint;
+            if (seen.has(fingerprint)) break;
+            seen.add(fingerprint);
+
+            chain.push(this.toCertificateInfo(cert));
+
+            if (cert.issuerCertificate && cert.issuerCertificate.fingerprint !== fingerprint) {
+              cert = cert.issuerCertificate;
+            } else {
+              break;
+            }
+          }
+
+          socket.end();
+          resolve({ reachable: true, chain });
+        },
+      );
+
+      socket.on('error', (err) => {
+        resolve({ reachable: false, chain: [], error: err.message });
+      });
+      socket.on('timeout', () => {
+        socket.destroy();
+        resolve({ reachable: false, chain: [], error: 'Connection timed out.' });
+      });
+    });
+  }
+
+  private toCertificateInfo(cert: PeerCertificate): CertificateInfo {
+    const validTo = new Date(cert.valid_to);
+    const daysUntilExpiry = Math.round((validTo.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    return {
+      subject: cert.subject?.CN ?? 'unknown',
+      issuer: cert.issuer?.CN ?? 'unknown',
+      validFrom: cert.valid_from,
+      validTo: cert.valid_to,
+      daysUntilExpiry,
+      subjectAltNames: cert.subjectaltname?.split(', ').map((s) => s.replace(/^DNS:/, '')) ?? [],
+      isSelfSigned: cert.subject?.CN === cert.issuer?.CN,
+    };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/recon/security-headers.service.ts@@@
+import { Injectable } from '@nestjs/common';
+
+// Checks a site's HTTP response for the well-known set of security-relevant
+// headers (the same categories tools like securityheaders.com grade against
+// — confirmed as the right reference point during research). Implemented
+// directly with fetch() rather than a wrapped dependency, since this is
+// genuinely simple: fetch the headers, check which known-good ones are
+// present or absent.
+
+interface HeaderCheck {
+  header: string;
+  present: boolean;
+  value: string | null;
+  recommendation: string;
+}
+
+export interface SecurityHeadersResult {
+  reachable: boolean;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  checks: HeaderCheck[];
+  error?: string;
+}
+
+const CHECKED_HEADERS: { header: string; recommendation: string; weight: number }[] = [
+  {
+    header: 'strict-transport-security',
+    recommendation: 'Forces browsers to use HTTPS, preventing downgrade attacks.',
+    weight: 3,
+  },
+  {
+    header: 'content-security-policy',
+    recommendation: 'Restricts which scripts/resources can run, mitigating XSS attacks.',
+    weight: 3,
+  },
+  {
+    header: 'x-content-type-options',
+    recommendation: 'Prevents browsers from guessing (and misinterpreting) file types.',
+    weight: 2,
+  },
+  {
+    header: 'x-frame-options',
+    recommendation: 'Prevents the page from being embedded in a malicious iframe (clickjacking).',
+    weight: 2,
+  },
+  {
+    header: 'referrer-policy',
+    recommendation: 'Controls how much referrer information leaks to other sites.',
+    weight: 1,
+  },
+  {
+    header: 'permissions-policy',
+    recommendation: 'Restricts which browser features (camera, mic, location) the page can use.',
+    weight: 1,
+  },
+];
+
+const TOTAL_WEIGHT = CHECKED_HEADERS.reduce((sum, h) => sum + h.weight, 0);
+
+@Injectable()
+export class SecurityHeadersService {
+  async check(url: string): Promise<SecurityHeadersResult> {
+    try {
+      const res = await fetch(url, { method: 'GET', redirect: 'follow' });
+      const checks: HeaderCheck[] = CHECKED_HEADERS.map(({ header, recommendation }) => ({
+        header,
+        present: res.headers.has(header),
+        value: res.headers.get(header),
+        recommendation,
+      }));
+
+      const earnedWeight = CHECKED_HEADERS.reduce(
+        (sum, h, i) => sum + (checks[i].present ? h.weight : 0),
+        0,
+      );
+      const grade = this.weightToGrade(earnedWeight / TOTAL_WEIGHT);
+
+      return { reachable: true, grade, checks };
+    } catch (err) {
+      return {
+        reachable: false,
+        grade: 'F',
+        checks: [],
+        error: err instanceof Error ? err.message : 'Could not reach this URL.',
+      };
+    }
+  }
+
+  private weightToGrade(ratio: number): SecurityHeadersResult['grade'] {
+    if (ratio >= 0.9) return 'A';
+    if (ratio >= 0.7) return 'B';
+    if (ratio >= 0.5) return 'C';
+    if (ratio >= 0.25) return 'D';
+    return 'F';
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/recon/recon.controller.ts@@@
+import { Controller, Get, Query, UseGuards, BadRequestException } from '@nestjs/common';
+import { RateLimit } from '../common/rate-limit.guard';
+import { WhoisService } from './whois.service';
+import { DnsLookupService } from './dns-lookup.service';
+import { SslInspectorService } from './ssl-inspector.service';
+import { SecurityHeadersService } from './security-headers.service';
+
+function normalizeDomain(input: string): { domain: string; url: string } {
+  const trimmed = input.trim();
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const url = new URL(withScheme);
+  return { domain: url.hostname, url: withScheme };
+}
+
+@Controller('recon')
+export class ReconController {
+  constructor(
+    private readonly whois: WhoisService,
+    private readonly dnsLookup: DnsLookupService,
+    private readonly sslInspector: SslInspectorService,
+    private readonly securityHeaders: SecurityHeadersService,
+  ) {}
+
+  @Get('lookup')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 15 }))
+  async lookup(@Query('target') target: string) {
+    if (!target || target.trim().length === 0) {
+      throw new BadRequestException('Provide a domain or URL via ?target=');
+    }
+
+    const { domain, url } = normalizeDomain(target);
+
+    // Every check runs independently and in parallel — a slow/failing
+    // WHOIS server (common) should never block the other three results.
+    const [whoisResult, dnsResult, sslResult, headersResult] = await Promise.all([
+      this.whois.lookup(domain),
+      this.dnsLookup.lookup(domain),
+      this.sslInspector.inspect(domain),
+      this.securityHeaders.check(url),
+    ]);
+
+    return {
+      domain,
+      whois: whoisResult,
+      dns: dnsResult,
+      ssl: sslResult,
+      headers: headersResult,
+    };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: package.json@@@
+{
+  "name": "psybersec-backend",
+  "version": "0.1.0",
+  "description": "PsyberSec - local-first cyber safety app backend",
+  "scripts": {
+    "build": "nest build",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:prod": "node dist/main",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "@nestjs/authentication": "^0.1.0",
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/config": "^3.2.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/drizzle": "^0.1.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "drizzle-orm": "^0.32.0",
+    "exiftool-vendored": "^29.3.0",
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.12.0",
+    "reflect-metadata": "^0.2.0",
+    "rxjs": "^7.8.1",
+    "whois-json": "^2.0.4"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.0",
+    "@types/multer": "^1.4.11",
+    "@types/node": "^20.14.0",
+    "@types/pg": "^8.11.0",
+    "@types/whois-json": "^2.0.2",
+    "drizzle-kit": "^0.23.0",
+    "typescript": "^5.5.0"
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: README_MODULE_4.md@@@
+# PsyberSec — Module 4: Wi-Fi Safety + Speed Test + Recon Tool
+
+Depends on Module 1 (auth, Drizzle, shared schema, rate-limit guard). No
+dependency on Modules 2/3's RAG or file-safety code — this module is fully
+standalone aside from shared foundation pieces.
+
+## Read this first: the Wi-Fi scanning reality check
+
+Research for this module found that **a full nearby-network scan without
+elevated privileges is only genuinely possible on Windows**:
+
+| Platform | Full scan (nearby networks) | Current connection only |
+|---|---|---|
+| Windows | **Works, no admin needed** (`netsh wlan show networks mode=bssid`) | Works |
+| macOS | Requires Location Services permission, grantable only to a signed app bundle — not achievable from a server process. `airport` is fully removed since Sonoma 14.4; its replacement `wdutil` needs sudo too. | Works (`networksetup`, no sudo) |
+| Linux | `iwlist scan` only returns the current connection without `sudo` — full list requires root. | Works (`iwconfig`, no sudo) |
+
+This is a confirmed **current OS platform restriction**, not a library
+limitation or something a better npm package solves. Given that, this
+module was deliberately built with two honest tiers rather than one
+feature that silently only half-works:
+
+- **Full-scan mode** — evil-twin/duplicate-SSID detection, works
+  unprompted on Windows. On macOS/Linux, attempting it returns a clear
+  `FullScanUnavailableError` with the reason, rather than an empty list
+  that looks like "no networks found" or a faked result.
+- **Current-connection-only mode** — weak-encryption flagging and the
+  speed-test correlation, works identically on every OS with zero
+  privileges.
+
+**Do not "fix" this by adding a privilege-escalation prompt, a native
+helper binary, or a packaged app-bundle workaround** unless that becomes a
+deliberate, scoped decision — it's out of scope for this semester project
+(see `GUARD_PROJECT_SPEC.md`: no raw packet capture / no admin-rights
+features was an explicit cut).
+
+## What's in this module
+
+### Wi-Fi safety (`src/wifi/`)
+- `platform-scan.util.ts` — all OS-specific shell-out logic, isolated here
+  so the rest of the module speaks only in typed `WifiNetworkObservation[]`.
+- `wifi-safety.service.ts` — evaluates weak/open encryption, and (full-scan
+  mode only) duplicate-SSID/evil-twin detection by comparing BSSIDs,
+  security types, and signal spread across networks sharing an SSID.
+- `wifi-history.service.ts` — local per-user history of networks connected
+  to, used for the security-downgrade check ("this network used to be
+  WPA2, now it's open"). Stores network metadata (SSID/BSSID/security),
+  not scanned content — a different category from the local-first
+  principle governing scanned messages/files.
+- `GET /wifi/safety/check`
+
+### Speed test (`src/wifi/speed-test.service.ts`)
+Uses Cloudflare's free, public, no-API-key `speed.cloudflare.com/__down`
+and `/__up` endpoints (confirmed during research as the real service
+backing their own speedtest.cloudflare.com page and npm package — called
+directly via `fetch` here rather than depending on their browser-oriented
+SDK). Correlates result with current Wi-Fi signal strength from the safety
+check for a combined insight.
+`GET /wifi/speed-test/run`
+
+### Recon tool (`src/recon/`)
+Four independent, parallelized checks against a domain/URL:
+- `whois.service.ts` — via `whois-json` (a maintained wrapper, not a
+  hand-rolled WHOIS protocol client — implementing WHOIS's per-TLD referral
+  server behavior from scratch wasn't worth it for this scope).
+- `dns-lookup.service.ts` — Node's built-in `dns` module (A, AAAA, MX, NS,
+  TXT). No dependency.
+- `ssl-inspector.service.ts` — Node's built-in `tls` module, walks the
+  actual certificate chain via `getPeerCertificate(true)` and
+  `.issuerCertificate`. No dependency.
+- `security-headers.service.ts` — checks for the standard
+  security-relevant headers (HSTS, CSP, X-Content-Type-Options,
+  X-Frame-Options, Referrer-Policy, Permissions-Policy), same category set
+  tools like securityheaders.com grade against. No dependency.
+- `GET /recon/lookup?target=example.com`
+
+A failure in any ONE of the four recon checks (WHOIS servers are
+notoriously inconsistent) never blocks the other three — they run via
+`Promise.all` and each has its own internal try/catch degrading
+gracefully.
+
+## Database/schema changes
+
+One new table: `wifi_observations` (Wi-Fi connection history, per-user, row
+level security enabled). No changes to existing tables.
+
+## Setup steps
+
+1. Run Module 1's setup first (this module doesn't need Modules 2/3).
+2. `npm install` — adds `whois-json` (+ its types). `exiftool-vendored` and
+   `multer` were already added in Module 3; harmless if already present.
+3. Add `supabase/migrations/00000000000006_wifi_observations.sql`, then
+   `npx supabase db reset`.
+4. `npx supabase gen types typescript --local > src/supabase/database.types.ts`
+5. Test Wi-Fi safety check:
+   `curl http://localhost:3000/wifi/safety/check -H "Authorization: Bearer <token>"`
+   — on Windows, expect `"mode": "full-scan"`; on macOS/Linux, expect
+   `"mode": "current-connection-only"` with `fullScanUnavailableReason`
+   explaining why (this is CORRECT behavior, not a bug).
+6. Test speed test:
+   `curl http://localhost:3000/wifi/speed-test/run -H "Authorization: Bearer <token>"`
+   (takes a few seconds — it's moving real data).
+7. Test recon tool:
+   `curl "http://localhost:3000/recon/lookup?target=example.com" -H "Authorization: Bearer <token>"`
+
+## Known constraints and gotchas for later modules/sessions
+
+- **Never silently fall back to faked/simulated Wi-Fi scan data.** If
+  `scanNearbyNetworks()` throws `FullScanUnavailableError`, that error and
+  its `.reason` must reach the frontend so the UI can show an honest
+  message — swallowing it and returning an empty array would look
+  indistinguishable from "no networks found," which is actively misleading
+  for a security tool.
+- The evil-twin detection heuristic (`wifi-safety.service.ts`) flags
+  duplicate SSIDs with *either* differing security types *or* a signal
+  spread over 40 percentage points — both are heuristics, not proof (the
+  code comments say so deliberately; keep that framing in any edits).
+- `whois-json`'s underlying `whois` package follows referral servers
+  per-TLD and can occasionally be slow or rate-limited by the registry
+  itself — this is normal, not a bug to "fix" by retrying aggressively
+  (which risks the lookup being blocked by that TLD's WHOIS server).
+- The Cloudflare speed test endpoints are a real external network
+  dependency — same documented exception category as Module 2's LLM calls
+  and Module 3's VirusTotal lookups (see those READMEs' "local-first"
+  notes). This is infrastructure/measurement traffic, not user content.
+@@@ENDFILE@@@

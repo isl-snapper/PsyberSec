@@ -1,0 +1,713 @@
+@@@FILE: package.json@@@
+{
+  "name": "psybersec-backend",
+  "version": "0.1.0",
+  "description": "PsyberSec - local-first cyber safety app backend",
+  "scripts": {
+    "build": "nest build",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:prod": "node dist/main",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "@nestjs/authentication": "^0.1.0",
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/config": "^3.2.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/drizzle": "^0.1.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "drizzle-orm": "^0.32.0",
+    "pg": "^8.12.0",
+    "reflect-metadata": "^0.2.0",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.0",
+    "@types/node": "^20.14.0",
+    "@types/pg": "^8.11.0",
+    "drizzle-kit": "^0.23.0",
+    "typescript": "^5.5.0"
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: tsconfig.json@@@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "declaration": true,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "target": "ES2021",
+    "sourceMap": true,
+    "outDir": "./dist",
+    "baseUrl": "./",
+    "incremental": true,
+    "skipLibCheck": true,
+    "strictNullChecks": true,
+    "noImplicitAny": true,
+    "strictBindCallApply": false,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": false,
+    "paths": {
+      "@config/*": ["src/config/*"],
+      "@supabase-auth/*": ["src/supabase/*"],
+      "@database/*": ["src/database/*"],
+      "@common/*": ["src/common/*"]
+    }
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: .env.example@@@
+# === PsyberSec backend environment ===
+
+# === Supabase ===
+# From: npx supabase status -o env (local), or your hosted project's dashboard
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_key_here
+SUPABASE_SECRET_KEY=sb_secret_your_key_here
+DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+
+# === App ===
+PORT=3000
+WEB_ORIGIN=http://localhost:5173
+NODE_ENV=development
+
+# === Stripe (test mode only — never live keys here) ===
+STRIPE_SECRET_KEY=sk_test_your_key_here
+STRIPE_WEBHOOK_SECRET=whsec_your_webhook_secret_here
+STRIPE_PRICE_ID_PRO=price_your_test_price_id_here
+
+# === Vault encryption (Module 5 uses this) ===
+# Generate with: openssl rand -base64 32
+VAULT_MASTER_KEY_SALT=replace_with_random_32_byte_base64_value
+@@@ENDFILE@@@
+@@@FILE: .gitignore@@@
+node_modules/
+dist/
+.env
+.env.local
+*.log
+.DS_Store
+supabase/.branches
+supabase/.temp
+@@@ENDFILE@@@
+@@@FILE: nest-cli.json@@@
+{
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "collection": "@nestjs/schematics",
+  "sourceRoot": "src",
+  "compilerOptions": {
+    "deleteOutDir": true
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: drizzle.config.ts@@@
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  dialect: 'postgresql',
+  schema: './src/database/schema.ts',
+  out: './supabase/migrations',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+  migrations: {
+    prefix: 'supabase',
+  },
+});
+@@@ENDFILE@@@
+@@@FILE: supabase/migrations/00000000000001_enable_pgvector.sql@@@
+-- PsyberSec: enable pgvector for RAG embedding storage (used by Module 2)
+create extension if not exists vector;
+@@@ENDFILE@@@
+@@@FILE: supabase/migrations/00000000000002_app_users_and_history.sql@@@
+-- PsyberSec: app-level profile table + shared scan history table.
+-- auth.users is managed entirely by Supabase Auth — we never create our own users table,
+-- we only extend it with a profile row keyed on the same id.
+
+create table public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  display_name text,
+  plan text not null default 'free',
+  created_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+create policy "Users manage their own profile" on public.profiles
+  for all to authenticated
+  using ((select auth.uid()) = id)
+  with check ((select auth.uid()) = id);
+
+-- A profile row is created automatically whenever a new auth.users row appears.
+create function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, display_name)
+  values (new.id, new.raw_user_meta_data->>'full_name');
+  return new;
+end;
+$$;
+
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+-- Shared scan history table used by every detector module (2, 3, 4).
+-- feature_type distinguishes which page the scan came from.
+create table public.scan_history (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  feature_type text not null, -- 'scam_message' | 'code_vuln' | 'job_offer' | 'file_safety'
+  input_summary text not null, -- short, non-sensitive summary (never the full raw content)
+  risk_level text not null,    -- 'safe' | 'suspicious' | 'dangerous'
+  explanation text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.scan_history enable row level security;
+
+create policy "Users manage their own scan history" on public.scan_history
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create index scan_history_user_id_idx on public.scan_history (user_id, created_at desc);
+@@@ENDFILE@@@
+@@@FILE: supabase/migrations/00000000000003_subscriptions.sql@@@
+-- PsyberSec: Stripe subscription state, written only by the server (webhook), never by the browser.
+-- No policy is intentionally created here — row level security with zero policies means the
+-- publishable key (used by the browser) reads nothing from this table. Only the secret key can.
+
+create table public.subscriptions (
+  stripe_customer text primary key,
+  user_id uuid references auth.users (id) on delete set null,
+  active boolean not null default false,
+  expires_at timestamptz
+);
+
+alter table public.subscriptions enable row level security;
+@@@ENDFILE@@@
+@@@FILE: src/main.ts@@@
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  // rawBody: true is required so Module 5's Stripe webhook signature check
+  // can verify the exact bytes Stripe sent, not a re-serialized copy.
+  const app = await NestFactory.create(AppModule, { rawBody: true });
+
+  app.enableCors({
+    origin: process.env.WEB_ORIGIN,
+    credentials: true,
+  });
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: true,
+    }),
+  );
+
+  app.enableShutdownHooks();
+
+  const port = process.env.PORT ?? 3000;
+  await app.listen(port);
+  // eslint-disable-next-line no-console
+  console.log(`PsyberSec backend running on port ${port}`);
+}
+
+bootstrap();
+@@@ENDFILE@@@
+@@@FILE: src/app.module.ts@@@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthenticationModule } from '@nestjs/authentication';
+import { DrizzleModule } from '@nestjs/drizzle';
+import { drizzle } from 'drizzle-orm/node-postgres';
+
+import { appConfig } from './config/app.config';
+import { SupabaseAuth } from './supabase/supabase-auth.strategy';
+import { SupabaseService } from './supabase/supabase.service';
+import { MeController } from './me/me.controller';
+import { HealthController } from './health/health.controller';
+
+// NOTE for future modules (2-5): import their *Module* here and add it to the
+// `imports` array below. Do not re-declare SupabaseService, DrizzleModule, or
+// AuthenticationModule anywhere else — every downstream module should inject
+// SupabaseService / the Drizzle token from this one shared root, never create
+// its own client or connection.
+
+@Module({
+  imports: [
+    // Must stay first: later entries in this array read process.env as the
+    // module file is evaluated, so config has to already be loaded.
+    ConfigModule.forRoot({
+      isGlobal: true,
+      load: [appConfig],
+    }),
+    AuthenticationModule.forRoot({}),
+    DrizzleModule.forRoot({
+      drizzle,
+      connection: process.env.DATABASE_URL!,
+    }),
+  ],
+  controllers: [MeController, HealthController],
+  providers: [SupabaseAuth, SupabaseService],
+})
+export class AppModule {}
+@@@ENDFILE@@@
+@@@FILE: src/config/app.config.ts@@@
+import { registerAs } from '@nestjs/config';
+
+// Central place for every env-derived value the app reads. Modules 2-5 should
+// add their own registerAs() configs in this same folder rather than reading
+// process.env directly inline in their services — this is what makes it easy
+// to see every required env var in one place, and what makes testing with
+// overridden config possible later.
+
+export const appConfig = registerAs('app', () => ({
+  port: parseInt(process.env.PORT ?? '3000', 10),
+  webOrigin: process.env.WEB_ORIGIN,
+  nodeEnv: process.env.NODE_ENV ?? 'development',
+  isProduction: process.env.NODE_ENV === 'production',
+}));
+
+export const supabaseConfig = registerAs('supabase', () => ({
+  url: process.env.SUPABASE_URL,
+  publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY,
+  secretKey: process.env.SUPABASE_SECRET_KEY,
+  databaseUrl: process.env.DATABASE_URL,
+}));
+@@@ENDFILE@@@
+@@@FILE: src/supabase/supabase-auth.strategy.ts@@@
+import { Injectable } from '@nestjs/common';
+import {
+  AuthenticationRegistry,
+  JwtBearerProvider,
+  type JwtClaims,
+} from '@nestjs/authentication';
+
+// Verifies the access token Supabase Auth issued, using Supabase's published
+// public keys (JWKS). This means PsyberSec's backend never needs to share a
+// secret with Supabase to know who is calling — it just checks the signature,
+// issuer, and audience on every request.
+//
+// This is what makes *every* login method (email/password, Google OAuth,
+// magic link, whatever Supabase supports) work identically on our side: the
+// frontend always ends up with the same kind of Supabase access token
+// regardless of how the user signed in, and this file is the only place that
+// verifies it.
+
+export interface SupabaseUser {
+  id: string;
+  email?: string;
+  role?: string;
+}
+
+@Injectable()
+export class SupabaseAuth extends JwtBearerProvider<SupabaseUser> {
+  constructor(registry: AuthenticationRegistry) {
+    super({
+      jwks: `${process.env.SUPABASE_URL}/auth/v1/.well-known/jwks.json`,
+      issuer: `${process.env.SUPABASE_URL}/auth/v1`,
+      audience: 'authenticated',
+    });
+    registry.registerProvider(this);
+  }
+
+  validate(claims: JwtClaims) {
+    if (!claims.sub) {
+      return null;
+    }
+    const { email, app_metadata } = claims as JwtClaims & {
+      email?: string;
+      app_metadata?: { role?: string };
+    };
+    return { id: claims.sub, email, role: app_metadata?.role };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/supabase/supabase.service.ts@@@
+import { Injectable } from '@nestjs/common';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from './database.types';
+
+// This is the ONE place a Supabase client is ever constructed. Every other
+// module (2-5) should inject SupabaseService rather than calling
+// createClient() themselves, or we end up with multiple client instances
+// disagreeing about config.
+//
+// Two different "identities" matter here, and mixing them up is the single
+// most common Supabase+backend bug:
+//
+//   - `admin`     bypasses row level security entirely. Only ever use this
+//                 for work the SERVER does on its own behalf (webhooks,
+//                 scheduled jobs, admin endpoints) where no specific user
+//                 is the actor.
+//   - `forUser()` queries AS the calling user, so row level security
+//                 policies still apply. Use this for almost everything a
+//                 normal authenticated route does. A forgotten WHERE clause
+//                 here still can't leak another user's rows, because
+//                 Postgres itself is enforcing the policy, not our code.
+
+const clientOptions = {
+  auth: { persistSession: false, autoRefreshToken: false },
+};
+
+@Injectable()
+export class SupabaseService {
+  /** Bypasses row level security. Only for server-initiated work. */
+  readonly admin: SupabaseClient<Database> = createClient<Database>(
+    process.env.SUPABASE_URL!,
+    process.env.SUPABASE_SECRET_KEY!,
+    clientOptions,
+  );
+
+  /** Queries as the user who sent this token; row level security applies. */
+  forUser(token: string): SupabaseClient<Database> {
+    return createClient<Database>(
+      process.env.SUPABASE_URL!,
+      process.env.SUPABASE_PUBLISHABLE_KEY!,
+      {
+        ...clientOptions,
+        accessToken: async () => token,
+      },
+    );
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/supabase/access-token.decorator.ts@@@
+import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
+
+// Pulls the raw bearer token out of the Authorization header so a route can
+// pass it to SupabaseService.forUser(token). The auth guard (registered
+// globally by AuthenticationModule) has already verified this token by the
+// time a route handler runs — this decorator just re-reads the same header
+// to hand the token itself to the handler, since the guard only exposes the
+// decoded claims via @CurrentUser(), not the raw token string.
+
+export const AccessToken = createParamDecorator(
+  (_: unknown, context: ExecutionContext) => {
+    const { authorization } = context.switchToHttp().getRequest().headers;
+    return authorization?.replace(/^Bearer /i, '');
+  },
+);
+@@@ENDFILE@@@
+@@@FILE: src/supabase/database.types.ts@@@
+// Placeholder Supabase generated types. Replace this file's contents with the
+// real output of:
+//
+//   npx supabase gen types typescript --local > src/supabase/database.types.ts
+//
+// Run that command after every migration (including the ones Modules 2-5
+// will add) so that a query against a column or table that doesn't exist
+// fails to compile instead of failing at runtime.
+
+export interface Database {
+  public: {
+    Tables: Record<string, unknown>;
+    Views: Record<string, unknown>;
+    Functions: Record<string, unknown>;
+  };
+}
+@@@ENDFILE@@@
+@@@FILE: src/database/schema.ts@@@
+import { pgTable, text, uuid, boolean, timestamp } from 'drizzle-orm/pg-core';
+
+// Supabase's own migrations (supabase/migrations/*.sql) are the source of
+// truth for the actual database schema. These Drizzle table definitions only
+// DESCRIBE those same tables so we can run typed, direct Postgres queries
+// (joins, transactions, anything the Supabase REST client can't express)
+// through Drizzle. Modules 2-5 add their OWN tables to this same file —
+// do not create a second schema.ts.
+//
+// IMPORTANT: Drizzle queries against these tables do NOT go through row
+// level security automatically (see src/database/row-level-security.ts for
+// the one exception: queries run inside asUser()). A direct Drizzle query
+// with no WHERE clause on user_id WILL return every user's rows. Always
+// filter explicitly, or use the RowLevelSecurity helper.
+
+export const profiles = pgTable('profiles', {
+  id: uuid('id').primaryKey(),
+  displayName: text('display_name'),
+  plan: text('plan').notNull().default('free'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const scanHistory = pgTable('scan_history', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  featureType: text('feature_type').notNull(),
+  inputSummary: text('input_summary').notNull(),
+  riskLevel: text('risk_level').notNull(),
+  explanation: text('explanation').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptions = pgTable('subscriptions', {
+  stripeCustomer: text('stripe_customer').primaryKey(),
+  userId: uuid('user_id'),
+  active: boolean('active').notNull().default(false),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+});
+@@@ENDFILE@@@
+@@@FILE: src/database/row-level-security.ts@@@
+import { Injectable } from '@nestjs/common';
+import type { JwtClaims } from '@nestjs/authentication';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+
+type Transaction = Parameters<
+  Parameters<NodePgDatabase['transaction']>[0]
+>[0];
+
+// Use this when you want a Drizzle query to respect the exact same row
+// level security policies the Supabase REST API already enforces, instead
+// of manually re-writing "WHERE user_id = ..." (and risking forgetting it)
+// on every query. It runs the query inside a transaction, tells Postgres
+// "treat this as the authenticated role with these specific JWT claims",
+// then runs your callback — so the database itself, not application code,
+// decides what rows come back.
+//
+// Both settings are scoped to the transaction only and never leak onto the
+// next query on a pooled connection.
+
+@Injectable()
+export class RowLevelSecurity {
+  constructor(@InjectDrizzle() private readonly db: NodePgDatabase) {}
+
+  asUser<T>(
+    claims: JwtClaims,
+    work: (tx: Transaction) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        select set_config('request.jwt.claims', ${JSON.stringify(claims)}, true),
+               set_config('role', 'authenticated', true)
+      `);
+      return work(tx);
+    });
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/common/hashing.util.ts@@@
+import { createHash, randomBytes, scrypt as scryptCallback } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scrypt = promisify(scryptCallback);
+
+// Shared across the app: Module 4 (file hashing) uses sha256File-style
+// hashing for file fingerprints; Module 5 (password vault) uses the
+// password hashing helpers for the vault's own master-password check.
+// Keeping both in one util file means there's exactly one hashing
+// implementation to review for correctness, not several slightly-different
+// ones scattered across modules.
+
+/** SHA-256 of a buffer — used for file fingerprint / known-malware-hash checks. Not for passwords. */
+export function sha256(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+const SCRYPT_KEY_LENGTH = 64;
+
+/**
+ * Hashes a password/passphrase for storage. Uses scrypt (built into Node,
+ * no extra dependency, and — unlike MD5/SHA256 — deliberately slow, which is
+ * what you want for anything a human types in and an attacker might try to
+ * brute-force offline). Never use sha256() above for this purpose.
+ */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16).toString('hex');
+  const derivedKey = (await scrypt(password, salt, SCRYPT_KEY_LENGTH)) as Buffer;
+  return `${salt}:${derivedKey.toString('hex')}`;
+}
+
+export async function verifyPassword(
+  password: string,
+  storedHash: string,
+): Promise<boolean> {
+  const [salt, key] = storedHash.split(':');
+  if (!salt || !key) return false;
+  const derivedKey = (await scrypt(password, salt, SCRYPT_KEY_LENGTH)) as Buffer;
+  const keyBuffer = Buffer.from(key, 'hex');
+  // Lengths can differ if storedHash is malformed/tampered; guard before
+  // timingSafeEqual, which throws on mismatched buffer lengths.
+  if (keyBuffer.length !== derivedKey.length) return false;
+  return require('node:crypto').timingSafeEqual(keyBuffer, derivedKey);
+}
+@@@ENDFILE@@@
+@@@FILE: src/common/rate-limit.guard.ts@@@
+import {
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  HttpException,
+  HttpStatus,
+} from '@nestjs/common';
+
+// A minimal, dependency-free in-memory rate limiter. Good enough for a
+// single-instance local/dev deployment (exactly this project's scope — see
+// GUARD_PROJECT_SPEC.md: no hosting/CI-CD here). Modules 2 and 5 apply this
+// to LLM-calling routes and login routes respectively, since those are the
+// two kinds of endpoint that are expensive or abusable if hit repeatedly.
+//
+// NOTE: this state is per-process and resets on restart. If this project
+// were ever deployed across multiple instances, this would need to move to
+// a shared store (Redis) — exactly the kind of thing the project spec's
+// "deferred to FOCP" deployment learning would surface. Documented here on
+// purpose so that's not a silent gap.
+
+interface RateLimitOptions {
+  windowMs: number;
+  maxRequests: number;
+}
+
+const hitLog = new Map<string, number[]>();
+
+export function RateLimit(options: RateLimitOptions) {
+  @Injectable()
+  class RateLimitGuardImpl implements CanActivate {
+    canActivate(context: ExecutionContext): boolean {
+      const req = context.switchToHttp().getRequest();
+      // Keyed by user id when authenticated, falling back to IP for
+      // not-yet-authenticated routes like login itself.
+      const key = req.user?.id ?? req.ip ?? 'anonymous';
+      const now = Date.now();
+      const windowStart = now - options.windowMs;
+
+      const hits = (hitLog.get(key) ?? []).filter((t) => t > windowStart);
+      hits.push(now);
+      hitLog.set(key, hits);
+
+      if (hits.length > options.maxRequests) {
+        throw new HttpException(
+          'Too many requests. Please slow down.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      return true;
+    }
+  }
+  return RateLimitGuardImpl;
+}
+@@@ENDFILE@@@
+@@@FILE: src/me/me.controller.ts@@@
+import { Controller, Get } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+
+// Simplest possible authenticated route, useful as both a real endpoint
+// (the frontend can call this right after login to confirm who's signed in)
+// and a smoke test: if this returns the right user, the whole auth chain
+// (frontend -> Supabase -> JWKS verification -> guard -> here) is working.
+
+@Controller('me')
+export class MeController {
+  @Get()
+  me(@CurrentUser() user: SupabaseUser) {
+    return user;
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/health/health.controller.ts@@@
+import { Controller, Get } from '@nestjs/common';
+import { Public } from '@nestjs/authentication';
+
+// Public (no auth required) — lets you confirm the server is up at all
+// before worrying about whether auth is configured correctly. Useful while
+// wiring together Modules 2-5 later: if /health fails, the problem is
+// startup/config, not auth.
+
+@Controller('health')
+export class HealthController {
+  @Public()
+  @Get()
+  check() {
+    return { status: 'ok', app: 'PsyberSec', time: new Date().toISOString() };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: README_MODULE_1.md@@@
+# PsyberSec — Module 1: Foundation
+
+This module is the shared base every other module (2-5) builds on. Nothing in
+modules 2-5 should create its own Supabase client, its own Drizzle connection,
+or its own auth verification — they all import from here.
+
+## What's in this module
+
+- NestJS app skeleton, config loading (`src/config/app.config.ts`)
+- Supabase Auth verification via JWKS (`src/supabase/supabase-auth.strategy.ts`)
+  — this is what makes email/password, Google OAuth, and any other Supabase
+  login method all "just work" on the backend identically, since they all
+  produce the same kind of access token.
+- `SupabaseService` — the one place a Supabase client is constructed, with
+  the `admin` vs `forUser()` distinction documented in that file. Read that
+  file's comments before writing any new route in later modules.
+- Drizzle ORM wired to the same Postgres database, with `RowLevelSecurity`
+  available for queries that need Postgres to enforce ownership itself.
+- Shared DB tables: `profiles` (auto-created on signup via a Postgres
+  trigger), `scan_history` (used by modules 2-4's detectors), `subscriptions`
+  (written only by Module 5's Stripe webhook).
+- Shared utilities: `hashing.util.ts` (file hashing + password hashing — two
+  different functions, do not mix them up), `rate-limit.guard.ts` (in-memory
+  per-user/IP rate limiting).
+
+## Setup steps (run these in order)
+
+1. `npm install`
+2. Install the Supabase CLI, then `npx supabase init` and `npx supabase start`
+   (needs Docker running locally).
+3. Copy `.env.example` to `.env` and fill in the values `npx supabase status -o env`
+   prints.
+4. `npx supabase db reset` — applies every migration in `supabase/migrations/`,
+   including the ones in this module.
+5. `npx supabase gen types typescript --local > src/supabase/database.types.ts`
+   — replaces the placeholder in that file with real generated types.
+6. In the Supabase Studio (local, usually http://127.0.0.1:54323), enable the
+   Google provider under Authentication > Providers if you want Google
+   sign-in working locally too — needs a Google Cloud OAuth client ID/secret
+   first (see Supabase's own Google sign-in guide for that part; it's
+   frontend + dashboard config, no backend code needed here).
+7. `npm run start:dev`
+8. Visit `http://localhost:3000/health` — should return `{"status":"ok",...}`
+   with no auth needed.
+9. To test the authenticated route, sign a user up via the Supabase client
+   from the frontend, grab their access token, and call
+   `GET /me` with `Authorization: Bearer <token>` — should return that
+   user's id/email.
+
+## What's deliberately NOT here (by design, see GUARD_PROJECT_SPEC.md)
+
+- No hosting/deployment config — this project runs locally only.
+- No CI/CD.
+- Stripe webhook handling itself lives in Module 5, not here — this module
+  only defines the `subscriptions` table it writes to.
+- pgvector extension is enabled here (migration 00000000000001) because
+  every RAG-based module (2) needs it, but the actual vector-column tables
+  belong in Module 2's own migration, not this one.
+
+## Known constraints to keep in mind for later modules
+
+- `rate-limit.guard.ts` is in-memory and per-process only — fine for this
+  project's local-only scope, documented in that file's comments as a gap
+  that WOULD matter if this were ever deployed across multiple instances.
+- Drizzle queries against `src/database/schema.ts` tables do NOT automatically
+  respect row level security. Either filter explicitly by `userId`, or go
+  through `RowLevelSecurity.asUser()`. Forgetting this is the most likely
+  source of a "user A can see user B's data" bug in later modules.
+@@@ENDFILE@@@

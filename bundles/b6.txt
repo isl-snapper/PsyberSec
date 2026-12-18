@@ -1,0 +1,1636 @@
+@@@FILE: package.json@@@
+{
+  "name": "psybersec-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "lucide-react": "^0.383.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.0",
+    "zustand": "^4.5.4"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.19",
+    "postcss": "^8.4.40",
+    "tailwindcss": "^3.4.7",
+    "typescript": "^5.5.3",
+    "vite": "^5.3.4"
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: tsconfig.json@@@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  },
+  "include": ["src"]
+}
+@@@ENDFILE@@@
+@@@FILE: vite.config.ts@@@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: { '@': path.resolve(__dirname, './src') },
+  },
+  server: {
+    proxy: {
+      '/api': { target: 'http://localhost:3000', changeOrigin: true },
+    },
+  },
+});
+@@@ENDFILE@@@
+@@@FILE: tailwind.config.js@@@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  theme: {
+    extend: {
+      colors: {
+        void: '#05050a',
+        surface: '#0b0b14',
+        'surface-raised': '#12121f',
+        hairline: 'rgba(255,255,255,0.08)',
+        violet: { DEFAULT: '#8b5cf6', soft: '#a78bfa', dim: '#6d28d9' },
+        cyan: { DEFAULT: '#22d3ee', soft: '#67e8f9', dim: '#0e7490' },
+        danger: { DEFAULT: '#ef4444', soft: '#f87171', dim: '#991b1b' },
+        warn: { DEFAULT: '#f59e0b', soft: '#fbbf24' },
+      },
+      fontFamily: {
+        display: ['"Space Grotesk"', 'sans-serif'],
+        body: ['"Inter"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'monospace'],
+      },
+      backgroundImage: {
+        'violet-cyan': 'linear-gradient(135deg, #8b5cf6, #22d3ee)',
+        'danger-glow': 'radial-gradient(circle, rgba(239,68,68,0.25), transparent 70%)',
+      },
+    },
+  },
+  plugins: [],
+};
+@@@ENDFILE@@@
+@@@FILE: postcss.config.js@@@
+export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+@@@ENDFILE@@@
+@@@FILE: index.html@@@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>PsyberSec</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+@@@ENDFILE@@@
+@@@FILE: src/main.tsx@@@
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import App from './App';
+import './styles/globals.css';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <BrowserRouter>
+      <App />
+    </BrowserRouter>
+  </React.StrictMode>,
+);
+@@@ENDFILE@@@
+@@@FILE: src/styles/globals.css@@@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+  PSYBERSEC DESIGN SYSTEM — cyberpunk/neon base, psychic-neural motif layer.
+  Read this file's comments before adding new tokens/utilities elsewhere —
+  this is the single source of truth, per the heavy-ui skill's rule that a
+  color/texture token should never be hand-retyped in a second place.
+*/
+
+:root {
+  color-scheme: dark;
+  --void: #05050a;
+  --surface: #0b0b14;
+  --surface-raised: #12121f;
+  --violet: #8b5cf6;
+  --cyan: #22d3ee;
+  --danger: #ef4444;
+}
+
+html, body, #root {
+  height: 100%;
+  background: var(--void);
+}
+
+body {
+  font-family: 'Inter', sans-serif;
+  color: #e4e4ec;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Tabular numerals everywhere a number appears — non-negotiable for a
+   data-dense security/business app, per the technique library. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Scan-line + grain texture (signature cyberpunk surface) ---------- */
+.scanlines::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.015) 0px,
+    rgba(255, 255, 255, 0.015) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: overlay;
+}
+
+.grain::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.025;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: grain-shift 0.6s steps(2) infinite;
+}
+
+@keyframes grain-shift {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(-1%, 1%); }
+}
+
+/* ---------- Glass / translucent panel, signature gradient top edge ---------- */
+.glass-panel {
+  position: relative;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 1rem;
+}
+.glass-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 1.25rem;
+  right: 1.25rem;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--violet), var(--cyan), transparent);
+  opacity: 0.7;
+}
+
+/* ---------- Ghost-text watermark behind hero content ---------- */
+.ghost-watermark {
+  color: transparent;
+  -webkit-text-stroke: 1px rgba(255, 255, 255, 0.055);
+  user-select: none;
+  pointer-events: none;
+}
+
+/* ---------- Gradient shimmer text (hero figures) ---------- */
+.shimmer-text {
+  background: linear-gradient(110deg, var(--violet) 10%, var(--cyan) 45%, var(--violet) 80%);
+  background-size: 300% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-shift 6s linear infinite;
+}
+@keyframes shimmer-shift {
+  to { background-position: -300% 0; }
+}
+
+/* ---------- Glitch reveal-in (replaces generic fade for entrances) ---------- */
+@keyframes glitch-in {
+  0% { opacity: 0; transform: translate3d(-6px, 4px, 0); filter: blur(4px); clip-path: inset(0 0 60% 0); }
+  18% { opacity: 1; transform: translate3d(4px, -2px, 0); filter: blur(1px); clip-path: inset(40% 0 0 0); }
+  32% { transform: translate3d(-2px, 1px, 0); clip-path: inset(0 20% 0 0); }
+  45% { transform: translate3d(1px, 0, 0); clip-path: inset(0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); clip-path: inset(0); }
+}
+.glitch-in {
+  animation: glitch-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* ---------- Page-entrance sweep panel (per heavy-ui's validated pattern) ---------- */
+@keyframes sweep-away {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.sweep-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  transform-origin: left center;
+  animation: sweep-away 0.7s cubic-bezier(0.76, 0, 0.24, 1) 0.1s both;
+  pointer-events: none;
+}
+.sweep-panel::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 3px;
+  height: 100%;
+  background: linear-gradient(to bottom, var(--violet), var(--cyan));
+  box-shadow: 0 0 24px 2px var(--violet);
+}
+
+/* ---------- Orbit / pulse decorative motifs (psychic-neural layer) ---------- */
+@keyframes orbit-spin {
+  to { transform: rotate(360deg); }
+}
+.orbit-ring {
+  animation: orbit-spin 24s linear infinite;
+  transform-origin: center;
+}
+.orbit-ring-slow {
+  animation: orbit-spin 40s linear infinite reverse;
+  transform-origin: center;
+}
+
+@keyframes node-pulse {
+  0%, 100% { opacity: 0.4; r: 2.5; }
+  50% { opacity: 1; r: 4; }
+}
+.neural-node {
+  animation: node-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes synapse-flow {
+  to { stroke-dashoffset: -20; }
+}
+.synapse-line {
+  stroke-dasharray: 4 6;
+  animation: synapse-flow 1.2s linear infinite;
+}
+
+/* ---------- Radar sweep (used for "scanning" loading states) ---------- */
+@keyframes radar-sweep {
+  to { transform: rotate(360deg); }
+}
+.radar-sweep {
+  animation: radar-sweep 1.8s linear infinite;
+  transform-origin: center;
+}
+
+/* ---------- Skeleton shimmer for loading lists ---------- */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 25%,
+    rgba(255, 255, 255, 0.07) 37%,
+    rgba(255, 255, 255, 0.03) 63%
+  );
+  background-size: 400% 100%;
+  animation: skeleton-slide 1.4s ease infinite;
+}
+@keyframes skeleton-slide {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+/* ---------- Motion-off escape hatch (checked per heavy-ui's self-check) ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ---------- Scrollbar, small detail but visible everywhere ---------- */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, 0.5); }
+@@@ENDFILE@@@
+@@@FILE: src/lib/theme.ts@@@
+// SINGLE SOURCE OF TRUTH for any color that must exist as both a CSS value
+// and a raw JS/TS value (SVG/canvas contexts can't read CSS custom
+// properties at runtime). Per the heavy-ui skill's mistake #4: never
+// hand-type the same hex in two places — derive from here instead.
+// If these ever change, change them ONLY here; globals.css's :root block
+// mirrors these same values and should be updated together.
+
+export const theme = {
+  void: '#05050a',
+  surface: '#0b0b14',
+  surfaceRaised: '#12121f',
+  violet: '#8b5cf6',
+  violetSoft: '#a78bfa',
+  violetDim: '#6d28d9',
+  cyan: '#22d3ee',
+  cyanSoft: '#67e8f9',
+  cyanDim: '#0e7490',
+  danger: '#ef4444',
+  dangerSoft: '#f87171',
+  warn: '#f59e0b',
+  textPrimary: '#e4e4ec',
+  textMuted: 'rgba(228,228,236,0.55)',
+} as const;
+
+export type RiskLevel = 'safe' | 'suspicious' | 'dangerous';
+
+export function riskColor(level: RiskLevel): string {
+  switch (level) {
+    case 'safe':
+      return theme.cyan;
+    case 'suspicious':
+      return theme.warn;
+    case 'dangerous':
+      return theme.danger;
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/lib/supabase.ts@@@
+import { createClient } from '@supabase/supabase-js';
+
+const url = import.meta.env.VITE_SUPABASE_URL;
+const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+if (!url || !key) {
+  // Fail loudly at startup rather than producing confusing auth errors
+  // later — matches this project's general "degrade honestly, never
+  // silently" posture from the backend modules.
+  console.error(
+    'Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY — check your .env file.',
+  );
+}
+
+export const supabase = createClient(url, key);
+@@@ENDFILE@@@
+@@@FILE: .env.example@@@
+VITE_SUPABASE_URL=http://127.0.0.1:54321
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_key_here
+VITE_API_BASE_URL=http://localhost:3000
+@@@ENDFILE@@@
+@@@FILE: src/lib/api-client.ts@@@
+import { supabase } from './supabase';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000';
+
+// Single fetch wrapper used by every page — attaches the current Supabase
+// access token automatically, so no component ever handles auth headers
+// itself. Mirrors the backend's own single-source pattern (one
+// SupabaseService on the backend, one apiFetch on the frontend).
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      ...(options.body && !(options.body instanceof FormData)
+        ? { 'Content-Type': 'application/json' }
+        : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options.headers,
+    },
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ message: res.statusText }));
+    throw new ApiError(res.status, body.message ?? 'Request failed.');
+  }
+
+  // 204 No Content etc.
+  const text = await res.text();
+  return text ? JSON.parse(text) : (undefined as unknown as T);
+}
+@@@ENDFILE@@@
+@@@FILE: src/lib/auth-store.ts@@@
+import { create } from 'zustand';
+import type { Session, User } from '@supabase/supabase-js';
+import { supabase } from './supabase';
+
+interface AuthState {
+  session: Session | null;
+  user: User | null;
+  loading: boolean;
+  initialize: () => void;
+  signOut: () => Promise<void>;
+}
+
+// One shared store — every page/component reads auth state from here
+// rather than each re-subscribing to Supabase's auth listener independently.
+
+export const useAuthStore = create<AuthState>((set) => ({
+  session: null,
+  user: null,
+  loading: true,
+  initialize: () => {
+    supabase.auth.getSession().then(({ data }) => {
+      set({ session: data.session, user: data.session?.user ?? null, loading: false });
+    });
+    supabase.auth.onAuthStateChange((_event, session) => {
+      set({ session, user: session?.user ?? null, loading: false });
+    });
+  },
+  signOut: async () => {
+    await supabase.auth.signOut();
+    set({ session: null, user: null });
+  },
+}));
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/Button.tsx@@@
+import { type ButtonHTMLAttributes, type ReactNode, forwardRef } from 'react';
+import { clsx } from '@/lib/clsx';
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'ghost' | 'danger' | 'outline';
+  icon?: ReactNode;
+  loading?: boolean;
+}
+
+// The ONE button implementation in the whole app — every page composes
+// from this, so every page inherits its treatment automatically (per the
+// heavy-ui rule: build shared primitives with full drama baked in first).
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
+  ({ variant = 'primary', icon, loading, className, children, disabled, ...props }, ref) => {
+    const base =
+      'relative inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-display text-sm font-medium transition-all duration-200 overflow-hidden group disabled:opacity-40 disabled:cursor-not-allowed';
+
+    const variants = {
+      primary:
+        'bg-gradient-to-r from-violet to-violet-dim text-white shadow-[0_0_20px_-4px_rgba(139,92,246,0.6)] hover:shadow-[0_0_28px_-2px_rgba(139,92,246,0.8)] hover:-translate-y-0.5 active:translate-y-0',
+      ghost: 'bg-white/[0.03] text-white/80 hover:bg-white/[0.07] border border-white/[0.08]',
+      outline:
+        'border border-violet/40 text-violet-soft hover:bg-violet/10 hover:border-violet/70',
+      danger:
+        'bg-gradient-to-r from-danger to-danger-dim text-white shadow-[0_0_20px_-4px_rgba(239,68,68,0.6)] hover:shadow-[0_0_28px_-2px_rgba(239,68,68,0.8)] hover:-translate-y-0.5',
+    };
+
+    return (
+      <button
+        ref={ref}
+        className={clsx(base, variants[variant], className)}
+        disabled={disabled || loading}
+        {...props}
+      >
+        {/* sheen sweep on hover — cheap, high-perceived-polish */}
+        <span className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/15 to-transparent transition-transform duration-700 group-hover:translate-x-full" />
+        {loading ? (
+          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+        ) : (
+          icon
+        )}
+        <span className="relative">{children}</span>
+      </button>
+    );
+  },
+);
+Button.displayName = 'Button';
+@@@ENDFILE@@@
+@@@FILE: src/lib/clsx.ts@@@
+// Tiny local clsx — one genuine capability dependency avoided per the
+// heavy-ui skill's library discipline (this is 6 lines, not worth a package).
+export function clsx(...args: Array<string | false | null | undefined>): string {
+  return args.filter(Boolean).join(' ');
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/GlassCard.tsx@@@
+import type { HTMLAttributes, ReactNode } from 'react';
+import { clsx } from '@/lib/clsx';
+
+interface GlassCardProps extends HTMLAttributes<HTMLDivElement> {
+  children: ReactNode;
+  tilt?: boolean;
+  accent?: 'violet' | 'cyan' | 'danger' | 'none';
+}
+
+// Magnetic tilt-on-hover is opt-in (tilt prop) — per the technique library,
+// never apply it to dense data surfaces, only to card-like panels.
+
+export function GlassCard({ children, className, tilt, accent = 'violet', ...props }: GlassCardProps) {
+  const handleMouseMove = tilt
+    ? (e: React.MouseEvent<HTMLDivElement>) => {
+        const el = e.currentTarget;
+        const rect = el.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width - 0.5;
+        const y = (e.clientY - rect.top) / rect.height - 0.5;
+        el.style.transform = `perspective(800px) rotateY(${x * 6}deg) rotateX(${-y * 6}deg)`;
+      }
+    : undefined;
+
+  const handleMouseLeave = tilt
+    ? (e: React.MouseEvent<HTMLDivElement>) => {
+        e.currentTarget.style.transform = 'perspective(800px) rotateY(0) rotateX(0)';
+      }
+    : undefined;
+
+  const accentBorder = {
+    violet: 'before:via-violet',
+    cyan: 'before:via-cyan',
+    danger: 'before:via-danger',
+    none: 'before:via-transparent',
+  }[accent];
+
+  return (
+    <div
+      className={clsx(
+        'glass-panel transition-transform duration-300 ease-out will-change-transform',
+        className,
+      )}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      {...props}
+    >
+      {children}
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/Badge.tsx@@@
+import type { ReactNode } from 'react';
+import { clsx } from '@/lib/clsx';
+import type { RiskLevel } from '@/lib/theme';
+
+interface BadgeProps {
+  children: ReactNode;
+  tone?: RiskLevel | 'neutral' | 'violet';
+}
+
+const TONE_CLASSES: Record<string, string> = {
+  safe: 'bg-cyan/10 text-cyan border-cyan/30',
+  suspicious: 'bg-warn/10 text-warn border-warn/30',
+  dangerous: 'bg-danger/10 text-danger border-danger/30',
+  neutral: 'bg-white/5 text-white/60 border-white/10',
+  violet: 'bg-violet/10 text-violet-soft border-violet/30',
+};
+
+export function Badge({ children, tone = 'neutral' }: BadgeProps) {
+  return (
+    <span
+      className={clsx(
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[0.68rem] uppercase tracking-wider',
+        TONE_CLASSES[tone],
+      )}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+      {children}
+    </span>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/Input.tsx@@@
+import { type InputHTMLAttributes, forwardRef } from 'react';
+import { clsx } from '@/lib/clsx';
+
+interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
+  label?: string;
+}
+
+export const Input = forwardRef<HTMLInputElement, InputProps>(
+  ({ label, className, id, ...props }, ref) => {
+    return (
+      <div className="space-y-1.5">
+        {label && (
+          <label htmlFor={id} className="block font-mono text-xs uppercase tracking-wider text-white/45">
+            {label}
+          </label>
+        )}
+        <input
+          ref={ref}
+          id={id}
+          className={clsx(
+            'w-full rounded-lg border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-sm text-white placeholder:text-white/25',
+            'transition-all duration-200 outline-none',
+            'focus:border-violet/60 focus:bg-white/[0.05] focus:shadow-[0_0_0_3px_rgba(139,92,246,0.15)]',
+            className,
+          )}
+          {...props}
+        />
+      </div>
+    );
+  },
+);
+Input.displayName = 'Input';
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/PageSweep.tsx@@@
+import { useEffect, useState } from 'react';
+
+// The validated per-page entrance pattern from the technique library: a
+// full-bleed panel scaling away from one side on mount, revealing content
+// staggering in underneath. Re-mounts (and re-triggers) on every route
+// change because each page component mounts its own instance via useKey.
+
+export function PageSweep({ accentFrom = '#8b5cf6', accentTo = '#22d3ee' }: { accentFrom?: string; accentTo?: string }) {
+  const [visible, setVisible] = useState(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(false), 750);
+    return () => clearTimeout(timer);
+  }, []);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      className="sweep-panel"
+      style={{
+        background: 'var(--void)',
+      }}
+    >
+      <div
+        className="absolute right-0 top-0 h-full w-[3px]"
+        style={{
+          background: `linear-gradient(to bottom, ${accentFrom}, ${accentTo})`,
+          boxShadow: `0 0 24px 2px ${accentFrom}`,
+        }}
+      />
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/EmptyState.tsx@@@
+import type { ReactNode } from 'react';
+
+interface EmptyStateProps {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  action?: ReactNode;
+}
+
+// Real, specific empty states — per heavy-ui's rule that tables/lists must
+// get the same care as headers, not a generic "no data" icon-and-text box.
+
+export function EmptyState({ icon, title, description, action }: EmptyStateProps) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-white/10 px-8 py-16 text-center">
+      <div className="relative">
+        <div className="absolute inset-0 -z-10 animate-pulse rounded-full bg-violet/20 blur-xl" />
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] text-violet-soft">
+          {icon}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <p className="font-display text-base font-medium text-white/90">{title}</p>
+        <p className="max-w-sm text-sm text-white/45">{description}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/Skeleton.tsx@@@
+export function SkeletonRow() {
+  return (
+    <div className="flex items-center gap-4 rounded-xl border border-white/5 px-4 py-3.5">
+      <div className="skeleton h-9 w-9 rounded-lg" />
+      <div className="flex-1 space-y-2">
+        <div className="skeleton h-3 w-1/3 rounded" />
+        <div className="skeleton h-2.5 w-1/2 rounded" />
+      </div>
+      <div className="skeleton h-5 w-16 rounded-full" />
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/primitives/AsyncLoader.tsx@@@
+// The distinct "AI/async is working" motif — a spinning radar ring around a
+// relevant icon, used specifically for multi-second LLM/RAG calls. Never
+// reuse a quick three-dot typing indicator for this (per technique library).
+
+export function AsyncLoader({ label }: { label: string }) {
+  return (
+    <div className="flex flex-col items-center gap-4 py-10">
+      <div className="relative h-16 w-16">
+        <svg viewBox="0 0 64 64" className="h-full w-full">
+          <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(139,92,246,0.15)" strokeWidth="2" />
+          <circle
+            cx="32"
+            cy="32"
+            r="26"
+            fill="none"
+            stroke="url(#loaderGrad)"
+            strokeWidth="2.5"
+            strokeDasharray="60 120"
+            strokeLinecap="round"
+            className="radar-sweep"
+          />
+          <defs>
+            <linearGradient id="loaderGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#8b5cf6" />
+              <stop offset="100%" stopColor="#22d3ee" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-violet shadow-[0_0_8px_2px_rgba(139,92,246,0.8)]" />
+        </div>
+      </div>
+      <p className="font-mono text-xs uppercase tracking-wider text-white/50">{label}</p>
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/ambient/NeuralField.tsx@@@
+import { useEffect, useRef } from 'react';
+import { theme } from '@/lib/theme';
+
+// THE signature "psychic/mind" motif of the whole app, used as an ambient
+// canvas background on key pages (dashboard, auth). A field of slowly
+// drifting nodes with synapse-like connecting lines that brighten when
+// nearby — reads as "a mind being scanned" rather than generic cyberpunk
+// circuitry. Cursor-reactive glow is layered on top via CSS (see
+// CursorGlow.tsx) rather than mixed into this canvas, keeping concerns
+// separate.
+//
+// Colors are pulled from theme.ts (single source of truth) rather than
+// hand-typed here, per the heavy-ui skill's mistake #4.
+
+interface Node {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+export function NeuralField({ density = 45 }: { density?: number }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let width = (canvas.width = canvas.offsetWidth * devicePixelRatio);
+    let height = (canvas.height = canvas.offsetHeight * devicePixelRatio);
+    ctx.scale(devicePixelRatio, devicePixelRatio);
+
+    const nodes: Node[] = Array.from({ length: density }, () => ({
+      x: Math.random() * canvas.offsetWidth,
+      y: Math.random() * canvas.offsetHeight,
+      vx: (Math.random() - 0.5) * 0.15,
+      vy: (Math.random() - 0.5) * 0.15,
+    }));
+
+    let raf: number;
+    const LINK_DIST = 140;
+
+    function frame() {
+      if (!ctx || !canvas) return;
+      ctx.clearRect(0, 0, canvas.offsetWidth, canvas.offsetHeight);
+
+      for (const n of nodes) {
+        n.x += n.vx;
+        n.y += n.vy;
+        if (n.x < 0 || n.x > canvas.offsetWidth) n.vx *= -1;
+        if (n.y < 0 || n.y > canvas.offsetHeight) n.vy *= -1;
+      }
+
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = nodes[i];
+          const b = nodes[j];
+          const dist = Math.hypot(a.x - b.x, a.y - b.y);
+          if (dist < LINK_DIST) {
+            const alpha = (1 - dist / LINK_DIST) * 0.25;
+            ctx.strokeStyle = `rgba(139, 92, 246, ${alpha})`;
+            ctx.lineWidth = 0.6;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      for (const n of nodes) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, 1.4, 0, Math.PI * 2);
+        ctx.fillStyle = theme.cyanSoft;
+        ctx.globalAlpha = 0.6;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      raf = requestAnimationFrame(frame);
+    }
+    frame();
+
+    const handleResize = () => {
+      width = canvas.width = canvas.offsetWidth * devicePixelRatio;
+      height = canvas.height = canvas.offsetHeight * devicePixelRatio;
+      ctx.scale(devicePixelRatio, devicePixelRatio);
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [density]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="pointer-events-none absolute inset-0 h-full w-full opacity-60"
+      aria-hidden
+    />
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/ambient/CursorGlow.tsx@@@
+import { useRef } from 'react';
+
+// Cursor-reactive ambient glow, bounded to its parent section — cheap,
+// high perceived-interactivity, per the technique library. Fits the
+// cyberpunk archetype well (explicitly called out as NOT fitting
+// Luxury/Brutalist, which this app is not).
+
+export function CursorGlow() {
+  const ref = useRef<HTMLDivElement>(null);
+
+  function handleMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.parentElement!.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    el.style.background = `radial-gradient(400px circle at ${x}px ${y}px, rgba(139,92,246,0.12), transparent 70%)`;
+  }
+
+  return (
+    <div
+      className="absolute inset-0 z-0"
+      onMouseMove={handleMouseMove}
+      onMouseLeave={() => {
+        if (ref.current) ref.current.style.background = 'transparent';
+      }}
+    >
+      <div ref={ref} className="h-full w-full transition-[background] duration-150" />
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/layout/Sidebar.tsx@@@
+import { NavLink } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  MessageSquareWarning,
+  Code2,
+  Briefcase,
+  FileScan,
+  ImageOff,
+  Wifi,
+  Gauge,
+  Radar,
+  KeyRound,
+  Settings,
+  ShieldHalf,
+} from 'lucide-react';
+import { useAuthStore } from '@/lib/auth-store';
+import { clsx } from '@/lib/clsx';
+
+const NAV_GROUPS = [
+  {
+    label: 'Overview',
+    items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard }],
+  },
+  {
+    label: 'Threat Detection',
+    items: [
+      { to: '/scam-message', label: 'Scam Messages', icon: MessageSquareWarning },
+      { to: '/code-vuln', label: 'Code Vulnerabilities', icon: Code2 },
+      { to: '/job-offer', label: 'Job Offers', icon: Briefcase },
+    ],
+  },
+  {
+    label: 'File & Network',
+    items: [
+      { to: '/file-safety', label: 'File Safety', icon: FileScan },
+      { to: '/metadata-cleaner', label: 'Metadata Cleaner', icon: ImageOff },
+      { to: '/wifi-safety', label: 'Wi-Fi Safety', icon: Wifi },
+      { to: '/speed-test', label: 'Speed Test', icon: Gauge },
+      { to: '/recon', label: 'Recon Tool', icon: Radar },
+    ],
+  },
+  {
+    label: 'Identity',
+    items: [{ to: '/vault', label: 'Password Vault', icon: KeyRound }],
+  },
+];
+
+export function Sidebar() {
+  const user = useAuthStore((s) => s.user);
+
+  return (
+    <aside className="fixed inset-y-0 left-0 z-20 hidden w-64 flex-col border-r border-white/[0.06] bg-surface/80 backdrop-blur-xl md:flex">
+      <div className="flex items-center gap-2.5 px-6 py-6">
+        <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet to-cyan shadow-[0_0_20px_-4px_rgba(139,92,246,0.7)]">
+          <ShieldHalf className="h-5 w-5 text-void" strokeWidth={2.5} />
+        </div>
+        <span className="font-display text-lg font-semibold tracking-tight">
+          Psyber<span className="text-violet-soft">Sec</span>
+        </span>
+      </div>
+
+      <nav className="flex-1 space-y-6 overflow-y-auto px-3 pb-6">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label}>
+            <p className="px-3 pb-2 font-mono text-[0.65rem] uppercase tracking-[0.15em] text-white/30">
+              {group.label}
+            </p>
+            <div className="space-y-0.5">
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  className={({ isActive }) =>
+                    clsx(
+                      'group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-all duration-150',
+                      isActive
+                        ? 'bg-violet/10 text-white'
+                        : 'text-white/50 hover:bg-white/[0.04] hover:text-white/85',
+                    )
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      {isActive && (
+                        <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-gradient-to-b from-violet to-cyan shadow-[0_0_8px_1px_rgba(139,92,246,0.8)]" />
+                      )}
+                      <Icon className="h-4 w-4 shrink-0" strokeWidth={isActive ? 2.25 : 1.75} />
+                      <span>{label}</span>
+                    </>
+                  )}
+                </NavLink>
+              ))}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      <div className="border-t border-white/[0.06] p-3">
+        <NavLink
+          to="/settings"
+          className={({ isActive }) =>
+            clsx(
+              'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors',
+              isActive ? 'bg-violet/10 text-white' : 'text-white/50 hover:bg-white/[0.04]',
+            )
+          }
+        >
+          <Settings className="h-4 w-4" strokeWidth={1.75} />
+          Settings
+        </NavLink>
+        <div className="mt-2 flex items-center gap-2.5 rounded-lg px-3 py-2">
+          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-violet-dim to-cyan-dim font-mono text-[0.65rem] font-semibold text-white">
+            {user?.email?.[0]?.toUpperCase() ?? '?'}
+          </div>
+          <span className="truncate font-mono text-xs text-white/50">{user?.email ?? 'Not signed in'}</span>
+        </div>
+      </div>
+    </aside>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/layout/MobileNav.tsx@@@
+import { useState } from 'react';
+import { NavLink } from 'react-router-dom';
+import { Menu, X, ShieldHalf } from 'lucide-react';
+import { clsx } from '@/lib/clsx';
+
+// Phone-first requirement: hamburger + slide-over drawer, closed by
+// default — per the user's own stated app-wide preference. No sidebar
+// shown in the default mobile layout.
+
+const FLAT_NAV = [
+  { to: '/', label: 'Dashboard' },
+  { to: '/scam-message', label: 'Scam Messages' },
+  { to: '/code-vuln', label: 'Code Vulnerabilities' },
+  { to: '/job-offer', label: 'Job Offers' },
+  { to: '/file-safety', label: 'File Safety' },
+  { to: '/metadata-cleaner', label: 'Metadata Cleaner' },
+  { to: '/wifi-safety', label: 'Wi-Fi Safety' },
+  { to: '/speed-test', label: 'Speed Test' },
+  { to: '/recon', label: 'Recon Tool' },
+  { to: '/vault', label: 'Password Vault' },
+  { to: '/settings', label: 'Settings' },
+];
+
+export function MobileNav() {
+  const [open, setOpen] = useState(false); // closed by default, per user preference
+
+  return (
+    <>
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.06] bg-void/90 px-4 py-3.5 backdrop-blur-xl md:hidden">
+        <div className="flex items-center gap-2">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet to-cyan">
+            <ShieldHalf className="h-4 w-4 text-void" strokeWidth={2.5} />
+          </div>
+          <span className="font-display text-base font-semibold">
+            Psyber<span className="text-violet-soft">Sec</span>
+          </span>
+        </div>
+        <button
+          onClick={() => setOpen(true)}
+          className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-white/70 active:scale-95"
+          aria-label="Open menu"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+      </header>
+
+      {/* Slide-over drawer */}
+      <div
+        className={clsx(
+          'fixed inset-0 z-40 transition-opacity duration-300 md:hidden',
+          open ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
+        )}
+      >
+        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setOpen(false)} />
+        <div
+          className={clsx(
+            'absolute inset-y-0 right-0 flex w-[82%] max-w-xs flex-col border-l border-white/10 bg-surface transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]',
+            open ? 'translate-x-0' : 'translate-x-full',
+          )}
+        >
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+            <span className="font-mono text-xs uppercase tracking-wider text-white/40">Navigate</span>
+            <button
+              onClick={() => setOpen(false)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 active:scale-90"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <nav className="flex-1 overflow-y-auto px-3 py-3">
+            {FLAT_NAV.map(({ to, label }, i) => (
+              <NavLink
+                key={to}
+                to={to}
+                onClick={() => setOpen(false)}
+                style={{ animationDelay: `${Math.min(i * 0.03, 0.3)}s` }}
+                className={({ isActive }) =>
+                  clsx(
+                    'glitch-in flex min-h-[44px] items-center rounded-lg px-4 text-sm',
+                    isActive ? 'bg-violet/10 text-white' : 'text-white/60',
+                  )
+                }
+              >
+                {label}
+              </NavLink>
+            ))}
+          </nav>
+        </div>
+      </div>
+    </>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/layout/AppShell.tsx@@@
+import type { ReactNode } from 'react';
+import { Sidebar } from './Sidebar';
+import { MobileNav } from './MobileNav';
+
+export function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="scanlines grain min-h-screen bg-void">
+      <Sidebar />
+      <MobileNav />
+      <main className="relative md:pl-64">
+        <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-10">{children}</div>
+      </main>
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/pages/auth/AuthPage.tsx@@@
+import { useState } from 'react';
+import { ShieldHalf, Mail, Lock, ArrowRight, Eye, Chrome } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { Button } from '@/components/primitives/Button';
+import { Input } from '@/components/primitives/Input';
+import { NeuralField } from '@/components/ambient/NeuralField';
+import { PageSweep } from '@/components/primitives/PageSweep';
+
+// AUTH PAGE — the person's first impression of the whole app, so it gets
+// the heaviest illustrated/motion treatment of anything in this bundle,
+// per the heavy-ui rule that headers/hero deserve the same (not MORE, but
+// not less) care than everything else. The "psychic scan" motif: a
+// pulsing iris/eye at the center of the neural field, as if the app is
+// reading the person's intent before letting them in.
+
+export function AuthPage() {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    const { error } =
+      mode === 'signin'
+        ? await supabase.auth.signInWithPassword({ email, password })
+        : await supabase.auth.signUp({ email, password });
+    if (error) setError(error.message);
+    setLoading(false);
+  }
+
+  async function handleGoogle() {
+    await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    });
+  }
+
+  return (
+    <div className="scanlines grain relative min-h-screen overflow-hidden bg-void">
+      <PageSweep />
+      <NeuralField density={60} />
+
+      {/* ambient glow washes */}
+      <div className="pointer-events-none absolute left-1/4 top-0 h-[500px] w-[500px] rounded-full bg-violet/[0.08] blur-[120px]" />
+      <div className="pointer-events-none absolute bottom-0 right-1/4 h-[500px] w-[500px] rounded-full bg-cyan/[0.06] blur-[120px]" />
+
+      <div className="relative z-10 grid min-h-screen place-items-center px-4 py-10">
+        <div className="w-full max-w-md">
+          {/* Psychic-scan iris illustration — unique to this page */}
+          <div className="glitch-in mb-8 flex flex-col items-center gap-5">
+            <div className="relative h-20 w-20">
+              <svg viewBox="0 0 80 80" className="h-full w-full">
+                <circle cx="40" cy="40" r="36" fill="none" stroke="url(#irisGrad)" strokeWidth="1" className="orbit-ring" strokeDasharray="4 8" />
+                <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(139,92,246,0.25)" strokeWidth="1" className="orbit-ring-slow" />
+                <circle cx="40" cy="40" r="16" fill="url(#irisCore)" opacity="0.9" />
+                <circle cx="40" cy="40" r="16" fill="none" stroke="#22d3ee" strokeWidth="1.5" opacity="0.6" />
+                <circle cx="40" cy="40" r="5" fill="#05050a" />
+                <defs>
+                  <linearGradient id="irisGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#8b5cf6" />
+                    <stop offset="100%" stopColor="#22d3ee" />
+                  </linearGradient>
+                  <radialGradient id="irisCore">
+                    <stop offset="0%" stopColor="#a78bfa" />
+                    <stop offset="100%" stopColor="#6d28d9" />
+                  </radialGradient>
+                </defs>
+              </svg>
+              <div className="absolute inset-0 animate-pulse rounded-full bg-violet/20 blur-xl" />
+            </div>
+            <div className="flex items-center gap-2">
+              <ShieldHalf className="h-5 w-5 text-violet-soft" />
+              <span className="font-display text-xl font-semibold tracking-tight">
+                Psyber<span className="shimmer-text">Sec</span>
+              </span>
+            </div>
+            <p className="font-mono text-[0.7rem] uppercase tracking-[0.2em] text-white/35">
+              identity verification required
+            </p>
+          </div>
+
+          <div className="glass-panel glitch-in p-7" style={{ animationDelay: '0.1s' }}>
+            <div className="mb-6 flex rounded-lg border border-white/10 bg-white/[0.02] p-1">
+              {(['signin', 'signup'] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`flex-1 rounded-md py-2 font-display text-sm font-medium transition-all duration-200 ${
+                    mode === m ? 'bg-violet/15 text-white shadow-[0_0_0_1px_rgba(139,92,246,0.4)]' : 'text-white/40'
+                  }`}
+                >
+                  {m === 'signin' ? 'Sign in' : 'Create account'}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="glitch-in" style={{ animationDelay: '0.15s' }}>
+                <Input
+                  label="Email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  required
+                />
+              </div>
+              <div className="glitch-in" style={{ animationDelay: '0.2s' }}>
+                <Input
+                  label="Password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  required
+                  minLength={mode === 'signup' ? 6 : undefined}
+                />
+              </div>
+
+              {error && (
+                <p className="glitch-in rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 font-mono text-xs text-danger-soft">
+                  {error}
+                </p>
+              )}
+
+              <Button type="submit" className="w-full" loading={loading} icon={<ArrowRight className="h-4 w-4" />}>
+                {mode === 'signin' ? 'Enter the system' : 'Initialize account'}
+              </Button>
+            </form>
+
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-white/10" />
+              <span className="font-mono text-[0.65rem] uppercase tracking-wider text-white/30">or</span>
+              <div className="h-px flex-1 bg-white/10" />
+            </div>
+
+            <Button variant="ghost" className="w-full" onClick={handleGoogle} icon={<Chrome className="h-4 w-4" />}>
+              Continue with Google
+            </Button>
+
+            <p className="mt-5 flex items-center justify-center gap-1.5 font-mono text-[0.65rem] text-white/30">
+              <Eye className="h-3 w-3" /> all scans stay local to your device
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/pages/dashboard/DashboardPage.tsx@@@
+import { useEffect, useState } from 'react';
+import {
+  ShieldCheck,
+  MessageSquareWarning,
+  Code2,
+  Briefcase,
+  FileScan,
+  Wifi,
+  ArrowUpRight,
+  Activity,
+} from 'lucide-react';
+import { GlassCard } from '@/components/primitives/GlassCard';
+import { Badge } from '@/components/primitives/Badge';
+import { PageSweep } from '@/components/primitives/PageSweep';
+import { NeuralField } from '@/components/ambient/NeuralField';
+import { EmptyState } from '@/components/primitives/EmptyState';
+import { SkeletonRow } from '@/components/primitives/Skeleton';
+import { Link } from 'react-router-dom';
+
+// DASHBOARD — the hero showcase page for this entire bundle. Hero-metric
+// dominance (one big number: scans run this week), demoted supporting
+// stats in a stat-strip, and a quick-access grid of the detection
+// surfaces, each with its own icon motif (never a generic icon-and-text
+// box). This page sets the bar every later-bundle page should match.
+
+interface HistoryRow {
+  id: string;
+  featureType: string;
+  inputSummary: string;
+  riskLevel: 'safe' | 'suspicious' | 'dangerous';
+  createdAt: string;
+}
+
+const QUICK_ACCESS = [
+  { to: '/scam-message', label: 'Scam Messages', icon: MessageSquareWarning, color: 'from-violet to-violet-dim' },
+  { to: '/code-vuln', label: 'Code Vulnerabilities', icon: Code2, color: 'from-cyan to-cyan-dim' },
+  { to: '/job-offer', label: 'Job Offers', icon: Briefcase, color: 'from-violet to-cyan' },
+  { to: '/file-safety', label: 'File Safety', icon: FileScan, color: 'from-cyan-dim to-violet-dim' },
+  { to: '/wifi-safety', label: 'Wi-Fi Safety', icon: Wifi, color: 'from-violet-dim to-cyan' },
+];
+
+export function DashboardPage() {
+  const [loading, setLoading] = useState(true);
+  const [history, setHistory] = useState<HistoryRow[]>([]);
+
+  useEffect(() => {
+    // Placeholder mock data — Bundle 2+ wires this to the real
+    // /detectors/*/history endpoints once those pages exist. Mirrors the
+    // real response shape so swapping in the real fetch later is trivial.
+    const timer = setTimeout(() => {
+      setHistory([
+        { id: '1', featureType: 'scam_message', inputSummary: '"Your account has been suspended, verify now..."', riskLevel: 'dangerous', createdAt: '2026-11-27T10:12:00Z' },
+        { id: '2', featureType: 'code_vuln', inputSummary: 'app.py — SQL query builder function', riskLevel: 'suspicious', createdAt: '2026-11-27T09:40:00Z' },
+        { id: '3', featureType: 'job_offer', inputSummary: 'Remote data entry — $45/hr, pay for training kit', riskLevel: 'dangerous', createdAt: '2026-11-26T18:02:00Z' },
+        { id: '4', featureType: 'file_safety', inputSummary: 'invoice_Q4.pdf', riskLevel: 'safe', createdAt: '2026-11-26T14:15:00Z' },
+      ]);
+      setLoading(false);
+    }, 700);
+    return () => clearTimeout(timer);
+  }, []);
+
+  return (
+    <div>
+      <PageSweep accentFrom="#8b5cf6" accentTo="#22d3ee" />
+
+      {/* Hero */}
+      <div className="glitch-in relative mb-8 overflow-hidden rounded-2xl border border-white/[0.07] bg-gradient-to-br from-surface-raised to-surface p-8">
+        <div className="pointer-events-none absolute inset-0 opacity-50">
+          <NeuralField density={28} />
+        </div>
+        <span className="ghost-watermark absolute -right-6 -top-6 select-none font-display text-[9rem] font-bold leading-none">
+          SCAN
+        </span>
+
+        <div className="relative z-10">
+          <div className="mb-2 flex items-center gap-2 font-mono text-xs uppercase tracking-[0.2em] text-cyan/70">
+            <Activity className="h-3.5 w-3.5" />
+            threats neutralized · this week
+          </div>
+          <div className="tabular shimmer-text font-display text-6xl font-bold leading-none md:text-7xl">
+            {loading ? '···' : '14'}
+          </div>
+          <p className="mt-3 max-w-md text-sm text-white/50">
+            Across scam messages, code vulnerabilities, job offers, and files — everything scanned on this device, nothing sent anywhere it shouldn't be.
+          </p>
+
+          <div className="mt-6 flex flex-wrap gap-6 border-t border-white/[0.06] pt-5">
+            {[
+              { label: 'Scans run', value: '47' },
+              { label: 'Dangerous flags', value: '6' },
+              { label: 'Active modules', value: '5' },
+            ].map((stat) => (
+              <div key={stat.label}>
+                <div className="tabular font-display text-2xl font-semibold text-white">{stat.value}</div>
+                <div className="font-mono text-[0.65rem] uppercase tracking-wider text-white/35">{stat.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Quick access grid — asymmetric, not uniform boxes */}
+      <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-5">
+        {QUICK_ACCESS.map(({ to, label, icon: Icon, color }, i) => (
+          <Link
+            key={to}
+            to={to}
+            style={{ animationDelay: `${Math.min(i * 0.05, 0.3)}s` }}
+            className="glitch-in group relative overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02] p-4 transition-all duration-200 hover:border-violet/40 hover:bg-white/[0.04]"
+          >
+            <div className={`mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br ${color} shadow-[0_0_16px_-4px_rgba(139,92,246,0.6)]`}>
+              <Icon className="h-4.5 w-4.5 text-void" strokeWidth={2.25} />
+            </div>
+            <p className="font-display text-sm font-medium text-white/90">{label}</p>
+            <ArrowUpRight className="absolute right-3 top-3 h-3.5 w-3.5 text-white/20 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-violet-soft" />
+          </Link>
+        ))}
+      </div>
+
+      {/* Recent activity */}
+      <GlassCard className="p-6">
+        <div className="mb-5 flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold text-white/90">Recent activity</h2>
+          <Badge tone="violet">live</Badge>
+        </div>
+
+        {loading ? (
+          <div className="space-y-2">
+            {[0, 1, 2].map((i) => <SkeletonRow key={i} />)}
+          </div>
+        ) : history.length === 0 ? (
+          <EmptyState
+            icon={<ShieldCheck className="h-6 w-6" />}
+            title="No scans yet"
+            description="Run your first check from any module in the sidebar — results will appear here as they come in."
+          />
+        ) : (
+          <div className="space-y-1">
+            {history.map((row, i) => (
+              <div
+                key={row.id}
+                style={{ animationDelay: `${Math.min(i * 0.04, 0.4)}s` }}
+                className="glitch-in flex items-center gap-4 rounded-xl px-3 py-3 transition-colors hover:bg-white/[0.03]"
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/[0.04]">
+                  <FeatureIcon type={row.featureType} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-white/85">{row.inputSummary}</p>
+                  <p className="font-mono text-[0.68rem] text-white/30">
+                    {new Date(row.createdAt).toLocaleString()}
+                  </p>
+                </div>
+                <Badge tone={row.riskLevel}>{row.riskLevel}</Badge>
+              </div>
+            ))}
+          </div>
+        )}
+      </GlassCard>
+    </div>
+  );
+}
+
+function FeatureIcon({ type }: { type: string }) {
+  const map: Record<string, React.ReactNode> = {
+    scam_message: <MessageSquareWarning className="h-4 w-4 text-violet-soft" />,
+    code_vuln: <Code2 className="h-4 w-4 text-cyan-soft" />,
+    job_offer: <Briefcase className="h-4 w-4 text-violet-soft" />,
+    file_safety: <FileScan className="h-4 w-4 text-cyan-soft" />,
+  };
+  return <>{map[type] ?? <ShieldCheck className="h-4 w-4 text-white/50" />}</>;
+}
+@@@ENDFILE@@@
+@@@FILE: src/App.tsx@@@
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { useEffect } from 'react';
+import { useAuthStore } from '@/lib/auth-store';
+import { AppShell } from '@/components/layout/AppShell';
+import { AuthPage } from '@/pages/auth/AuthPage';
+import { DashboardPage } from '@/pages/dashboard/DashboardPage';
+
+// Bundle 1 scope: auth + dashboard only. Bundles 2-5 will add their own
+// <Route> entries here — this file is the ONE place routes are registered,
+// matching the backend's app.module.ts pattern of "one file wires
+// everything together."
+
+export default function App() {
+  const { session, loading, initialize } = useAuthStore();
+
+  useEffect(() => {
+    initialize();
+  }, [initialize]);
+
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-void">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-violet/30 border-t-violet" />
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <AuthPage />;
+  }
+
+  return (
+    <AppShell>
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        {/* Placeholder redirects until Bundles 2-5 add their real pages */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: README_FRONTEND_BUNDLE_1.md@@@
+# PsyberSec Frontend — Bundle 1: Foundation + Auth + Dashboard
+
+## Archetype decision
+
+**Cyberpunk/Neon base, blended with a psychic-neural motif layer.**
+Researched fresh references (current cyberpunk dashboard imagery) before
+committing — see the chat for what was found. Rather than generic circuit-
+board cyberpunk, the recurring visual motif across this app is a **neural
+node network** (pulsing synapse connections, scanning/radar sweeps, an iris
+motif on the auth page) — this maps "psychic/mind-reading" onto "scanning
+for hidden threats," which fits a security tool's actual subject matter
+better than straight gaming-cyberpunk would.
+
+Deliberately NOT copying the user-provided ShopScope references (Business/
+Data archetype — glass panels, gradient hero figures) since those are a
+different register than what was asked for here; their underlying
+*competence* (restraint, one hero focal point, tabular numerals) was
+carried over, not their visual identity — per the heavy-ui skill's explicit
+warning against recoloring/restyling what you were shown.
+
+## Token system
+
+- Base: `#05050a` void, `#0b0b14` surface
+- Accents: violet `#8b5cf6` (primary), cyan `#22d3ee` (secondary/data),
+  danger red `#ef4444` (RESERVED for dangerous risk verdicts only — never
+  decorative, so it keeps its warning weight)
+- Type: Space Grotesk (display/headers), Inter (body), JetBrains Mono
+  (labels/data/HUD readouts)
+- All colors defined ONCE in `src/lib/theme.ts` (JS source of truth) and
+  mirrored in `globals.css`'s `:root` block — per the heavy-ui skill's
+  mistake #4, never hand-type the same hex in a third place (e.g.
+  `NeuralField.tsx`'s canvas context imports from `theme.ts` rather than
+  hardcoding its own hex).
+
+## What's in this bundle
+
+### Shared primitives (built with full treatment FIRST, per heavy-ui Step 2)
+- `Button` — gradient fill, hover sheen sweep, glow shadow, loading spinner
+- `GlassCard` — signature gradient top-edge, optional magnetic tilt
+- `Badge` — risk-level color-coded, used everywhere a verdict is shown
+- `Input`, `PageSweep` (per-page entrance sweep), `EmptyState` (real, specific,
+  not generic), `Skeleton` (shimmer, not a spinner), `AsyncLoader` (the
+  distinct radar-ring motif for multi-second LLM calls — reserved for
+  Bundle 2's detector pages, included here so it's ready)
+
+### Ambient system
+- `NeuralField` — the canvas-based drifting node network, the signature
+  "psychic scan" background texture
+- `CursorGlow` — cursor-reactive radial glow, bounded per-section
+
+### Layout
+- `Sidebar` (desktop) — grouped nav matching the app's actual feature
+  taxonomy (Threat Detection / File & Network / Identity), active-item
+  glow indicator
+- `MobileNav` — hamburger + slide-over drawer, **closed by default** per
+  the user's own stated preference, staggered glitch-in entrance per item
+- `AppShell` — wraps both, scan-line + grain texture applied globally
+
+### Pages
+- `AuthPage` — the heaviest treatment in this bundle (first impression):
+  iris/eye illustration (psychic-scan motif), neural field background,
+  glitch-in staggered form fields, Google OAuth button wired to Supabase
+- `DashboardPage` — hero-metric dominance (one big number, not six equal
+  KPI boxes), asymmetric quick-access grid, real empty/loading states,
+  ghost-text watermark behind the hero
+
+## Setup
+
+1. `npm install`
+2. Copy `.env.example` to `.env`, fill in your local Supabase values
+   (same ones Module 1's backend setup used)
+3. `npm run dev` — Vite proxies `/api` to `localhost:3000` (the backend)
+4. Google OAuth needs its provider enabled in Supabase Studio first (same
+   step noted in the backend's Module 1 README) — the frontend code here
+   needs no changes once that's done, `signInWithOAuth` handles the whole
+   redirect flow
+
+## Known constraints for Bundles 2-5
+
+- **Every new page gets its own `<PageSweep>` instance** mounted at the
+  top of the component — this is what makes the entrance re-trigger fresh
+  per navigation, not just once globally.
+- **Every new action's success/confirmation moment must be visually
+  distinct from every other page's** — per heavy-ui's hard rule. Do not
+  reuse the iris illustration (auth) or the hero watermark treatment
+  (dashboard) as a generic "done" state elsewhere; each detector page in
+  Bundle 2 needs its own.
+- **Risk-level color mapping lives in `theme.ts`'s `riskColor()` and
+  `Badge.tsx`'s `TONE_CLASSES`** — both must be updated together if a
+  fourth risk tier is ever added; don't hardcode risk colors a third time
+  in a new component.
+- `AsyncLoader` is reserved specifically for LLM/RAG calls (Bundle 2) —
+  don't reuse it for quick sub-second operations; those should use
+  `Skeleton` or a plain small spinner instead.
+- The sidebar's nav list and `MobileNav`'s `FLAT_NAV` array are currently
+  pointing at routes that don't exist yet (Bundles 2-5 add them to
+  `App.tsx`) — clicking them before those bundles land will redirect to
+  `/` via the catch-all route, which is expected, not a bug.
+@@@ENDFILE@@@

@@ -1,0 +1,1231 @@
+@@@FILE: src/components/cyber/CyberBackground.tsx@@@
+import { useEffect, useRef } from 'react';
+
+export type CyberAccent = 'violet' | 'cyan' | 'magenta';
+
+const ACCENT_RGB: Record<CyberAccent, string> = {
+  violet: '139,92,246',
+  cyan: '34,211,238',
+  magenta: '236,72,153',
+};
+
+interface CyberBackgroundProps {
+  accent: CyberAccent;
+  density?: number;
+}
+
+// Hand-rolled canvas background: drifting particle network + scrolling
+// grid + a soft scan-line sweep. No charting/animation library — this is
+// exactly the kind of thing the project is fine hand-rolling in canvas.
+export function CyberBackground({ accent, density = 46 }: CyberBackgroundProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const rgb = ACCENT_RGB[accent];
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let raf = 0;
+    let w = 0;
+    let h = 0;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nodes: { x: number; y: number; vx: number; vy: number }[] = [];
+
+    function resize() {
+      w = canvas!.clientWidth;
+      h = canvas!.clientHeight;
+      canvas!.width = w * dpr;
+      canvas!.height = h * dpr;
+      ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      nodes.length = 0;
+      const count = Math.max(16, Math.round((w * h) / (20000 - density * 150)));
+      for (let i = 0; i < count; i++) {
+        nodes.push({
+          x: Math.random() * w,
+          y: Math.random() * h,
+          vx: (Math.random() - 0.5) * 0.18,
+          vy: (Math.random() - 0.5) * 0.18,
+        });
+      }
+    }
+
+    let t = 0;
+
+    function frame() {
+      t += 1;
+      ctx!.clearRect(0, 0, w, h);
+
+      // scrolling grid
+      ctx!.strokeStyle = `rgba(${rgb},0.05)`;
+      ctx!.lineWidth = 1;
+      const gap = 64;
+      const offset = reduceMotion ? 0 : (t * 0.15) % gap;
+      for (let x = -gap; x < w + gap; x += gap) {
+        ctx!.beginPath();
+        ctx!.moveTo(x + offset, 0);
+        ctx!.lineTo(x + offset, h);
+        ctx!.stroke();
+      }
+      for (let y = -gap; y < h + gap; y += gap) {
+        ctx!.beginPath();
+        ctx!.moveTo(0, y + offset * 0.6);
+        ctx!.lineTo(w, y + offset * 0.6);
+        ctx!.stroke();
+      }
+
+      // particle network
+      for (const n of nodes) {
+        if (!reduceMotion) {
+          n.x += n.vx;
+          n.y += n.vy;
+          if (n.x < 0 || n.x > w) n.vx *= -1;
+          if (n.y < 0 || n.y > h) n.vy *= -1;
+        }
+      }
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = nodes[i];
+          const b = nodes[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < 140) {
+            ctx!.strokeStyle = `rgba(${rgb},${0.09 * (1 - dist / 140)})`;
+            ctx!.beginPath();
+            ctx!.moveTo(a.x, a.y);
+            ctx!.lineTo(b.x, b.y);
+            ctx!.stroke();
+          }
+        }
+        ctx!.fillStyle = `rgba(${rgb},0.55)`;
+        ctx!.beginPath();
+        ctx!.arc(n.x, n.y, 1.4, 0, Math.PI * 2);
+        ctx!.fill();
+      }
+
+      // scan sweep
+      const sweepY = reduceMotion ? h * 0.3 : ((t * 1.1) % (h + 240)) - 120;
+      const grad = ctx!.createLinearGradient(0, sweepY - 60, 0, sweepY + 60);
+      grad.addColorStop(0, `rgba(${rgb},0)`);
+      grad.addColorStop(0.5, `rgba(${rgb},0.07)`);
+      grad.addColorStop(1, `rgba(${rgb},0)`);
+      ctx!.fillStyle = grad;
+      ctx!.fillRect(0, sweepY - 60, w, 120);
+
+      if (!reduceMotion) raf = requestAnimationFrame(frame);
+    }
+
+    resize();
+    frame();
+
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [accent, density]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    />
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/cyber/PsyberSurface.tsx@@@
+import type { ReactNode } from 'react';
+import { CyberBackground, type CyberAccent } from './CyberBackground';
+
+interface PsyberSurfaceProps {
+  accent: CyberAccent;
+  children: ReactNode;
+}
+
+const GLOW: Record<CyberAccent, string> = {
+  violet: 'rgba(139,92,246,0.10)',
+  cyan: 'rgba(34,211,238,0.10)',
+  magenta: 'rgba(236,72,153,0.10)',
+};
+
+// Shared page shell: canvas background + ambient glow + scanline texture +
+// the keyframes every page's entrance/loading/success animations use.
+// Mount once per page; this is the "dramatic primitive" every page composes.
+export function PsyberSurface({ accent, children }: PsyberSurfaceProps) {
+  return (
+    <div className="relative isolate min-h-full overflow-hidden bg-[#05060a]">
+      <CyberBackground accent={accent} />
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{ background: `radial-gradient(ellipse at top, ${GLOW[accent]}, transparent 60%)` }}
+      />
+      <div className="pointer-events-none absolute inset-0 opacity-[0.04] [background-image:repeating-linear-gradient(to_bottom,rgba(255,255,255,0.6)_0px,rgba(255,255,255,0.6)_1px,transparent_1px,transparent_3px)]" />
+
+      <style>{`
+        @keyframes glitch-in {
+          0% { opacity: 0; transform: translate3d(-6px,0,0); filter: blur(2px); clip-path: inset(0 0 60% 0); }
+          12% { opacity: 1; transform: translate3d(4px,0,0); clip-path: inset(30% 0 10% 0); }
+          24% { transform: translate3d(-3px,0,0); clip-path: inset(0 0 0 0); }
+          100% { opacity: 1; transform: translate3d(0,0,0); filter: blur(0); clip-path: inset(0 0 0 0); }
+        }
+        .anim-glitch-in { animation: glitch-in 0.6s cubic-bezier(.2,.9,.2,1) both; }
+
+        @keyframes hud-rise {
+          from { opacity: 0; transform: translateY(14px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .anim-hud-rise { animation: hud-rise 0.5s ease-out both; }
+
+        @keyframes sweep-ring {
+          from { transform: scale(0.6); opacity: 0.8; }
+          to { transform: scale(2.2); opacity: 0; }
+        }
+        .anim-sweep-ring { animation: sweep-ring 1.6s cubic-bezier(.2,.6,.2,1) infinite; }
+
+        @keyframes caret-blink { 50% { opacity: 0; } }
+        .anim-caret { animation: caret-blink 1s step-end infinite; }
+
+        @media (prefers-reduced-motion: reduce) {
+          .anim-glitch-in, .anim-hud-rise, .anim-sweep-ring, .anim-caret { animation: none !important; }
+        }
+      `}</style>
+
+      <div className="relative z-10 min-h-full">{children}</div>
+    </div>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/components/cyber/HudText.tsx@@@
+import { useEffect, useState } from 'react';
+
+interface HudTextProps {
+  text: string;
+  speed?: number;
+  className?: string;
+}
+
+// Typewriter reveal for variable-length HUD eyebrow text, driven by a JS
+// interval rather than fixed per-char CSS delays (per-char CSS delays only
+// work for fixed-length strings).
+export function HudText({ text, speed = 18, className }: HudTextProps) {
+  const [shown, setShown] = useState(text);
+
+  useEffect(() => {
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) {
+      setShown(text);
+      return;
+    }
+    setShown('');
+    let i = 0;
+    const id = setInterval(() => {
+      i += 1;
+      setShown(text.slice(0, i));
+      if (i >= text.length) clearInterval(id);
+    }, speed);
+    return () => clearInterval(id);
+  }, [text, speed]);
+
+  return (
+    <span className={className}>
+      {shown}
+      <span className="anim-caret">▌</span>
+    </span>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/lib/wifi-api.ts@@@
+import { apiFetch } from '@/lib/api-client';
+
+// Assumes apiFetch(path, init?) returns a standard fetch Response, matching
+// the project's existing shared API helper.
+
+export type WifiSecurity = 'open' | 'wep' | 'wpa' | 'wpa2' | 'wpa3' | 'unknown';
+
+export interface WifiNetwork {
+  ssid: string;
+  bssid: string | null;
+  signalPercent: number | null;
+  channel: number | null;
+  security: WifiSecurity;
+  isCurrentConnection: boolean;
+}
+
+export type FindingSeverity = 'info' | 'suspicious' | 'dangerous';
+
+export interface WifiFinding {
+  severity: FindingSeverity;
+  label: string;
+  detail: string;
+}
+
+export type WifiScanMode = 'current-connection-only' | 'full-scan';
+
+export interface WifiSafetyResponse {
+  mode: WifiScanMode;
+  fullScanUnavailableReason?: string;
+  networks: WifiNetwork[];
+  findings: WifiFinding[];
+}
+
+export async function fetchWifiSafety(): Promise<WifiSafetyResponse> {
+  const res = await apiFetch('/wifi/safety/check');
+  if (!res.ok) {
+    throw new Error(`Wi-Fi safety check failed (${res.status})`);
+  }
+  return res.json();
+}
+
+// The speed-test response shape isn't fully specified by the project spec.
+// Only fields we actually need are typed; everything is parsed defensively
+// below so an unexpected backend shape never crashes the page.
+export interface SpeedTestResult {
+  downloadMbps: number | null;
+  uploadMbps: number | null;
+  pingMs: number | null;
+  jitterMs: number | null;
+  signalPercent: number | null;
+  correlationNote: string | null;
+}
+
+function toNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+// Tolerant parser: field names for the measurements aren't in the spec, so
+// a few likely aliases are accepted per field instead of assuming one exact
+// shape. Keep this uncertainty localized here, not in the page component.
+export function parseSpeedTestResponse(raw: unknown): SpeedTestResult {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  return {
+    downloadMbps: toNumberOrNull(data.downloadMbps ?? data.download ?? data.downloadSpeedMbps),
+    uploadMbps: toNumberOrNull(data.uploadMbps ?? data.upload ?? data.uploadSpeedMbps),
+    pingMs: toNumberOrNull(data.pingMs ?? data.latencyMs ?? data.ping),
+    jitterMs: toNumberOrNull(data.jitterMs ?? data.jitter),
+    signalPercent: toNumberOrNull(data.signalPercent),
+    correlationNote: typeof data.correlationNote === 'string' ? data.correlationNote : null,
+  };
+}
+
+export async function runSpeedTest(): Promise<SpeedTestResult> {
+  const res = await apiFetch('/wifi/speed-test/run');
+  if (!res.ok) {
+    throw new Error(`Speed test failed (${res.status})`);
+  }
+  const raw = await res.json();
+  return parseSpeedTestResponse(raw);
+}
+@@@ENDFILE@@@
+@@@FILE: src/lib/recon-api.ts@@@
+import { apiFetch } from '@/lib/api-client';
+
+// The backend's recon response shape isn't fully specified by the project
+// spec. Every section is treated as independently optional/failable, and
+// all "unknown shape" tolerance is localized here so the page can work
+// against a clean, safe type and stay resilient to partial responses.
+
+export type ReconSectionStatus = 'ok' | 'failed' | 'unavailable';
+
+export interface ReconSection<T> {
+  status: ReconSectionStatus;
+  data: T | null;
+  error: string | null;
+}
+
+export interface WhoisData {
+  registrar: string | null;
+  createdDate: string | null;
+  expiresDate: string | null;
+  nameServers: string[];
+}
+
+export interface DnsData {
+  a: string[];
+  aaaa: string[];
+  mx: string[];
+  ns: string[];
+  txt: string[];
+}
+
+export interface SslData {
+  issuer: string | null;
+  validTo: string | null;
+  daysRemaining: number | null;
+  valid: boolean | null;
+}
+
+export interface SecurityHeadersData {
+  hsts: boolean | null;
+  csp: boolean | null;
+  xContentTypeOptions: boolean | null;
+  xFrameOptions: boolean | null;
+  referrerPolicy: boolean | null;
+  permissionsPolicy: boolean | null;
+  grade: string | null;
+}
+
+export interface ReconResult {
+  target: string;
+  whois: ReconSection<WhoisData>;
+  dns: ReconSection<DnsData>;
+  ssl: ReconSection<SslData>;
+  headers: ReconSection<SecurityHeadersData>;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === 'string');
+}
+
+function asStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function asBoolOrNull(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function asNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parseSection<T>(
+  raw: unknown,
+  parseData: (data: Record<string, unknown>) => T,
+): ReconSection<T> {
+  if (!raw || typeof raw !== 'object') {
+    return { status: 'unavailable', data: null, error: null };
+  }
+  const section = raw as Record<string, unknown>;
+  const failed =
+    section.status === 'failed' ||
+    section.status === 'error' ||
+    typeof section.error === 'string';
+
+  if (failed) {
+    return {
+      status: 'failed',
+      data: null,
+      error: typeof section.error === 'string' ? section.error : 'This section could not be retrieved.',
+    };
+  }
+
+  const payload = (section.data ?? section) as Record<string, unknown>;
+  try {
+    return { status: 'ok', data: parseData(payload), error: null };
+  } catch {
+    return { status: 'failed', data: null, error: 'Received an unexpected response for this section.' };
+  }
+}
+
+export function parseReconResponse(raw: unknown, target: string): ReconResult {
+  const data = (raw ?? {}) as Record<string, unknown>;
+
+  const whois = parseSection<WhoisData>(data.whois, (d) => ({
+    registrar: asStringOrNull(d.registrar),
+    createdDate: asStringOrNull(d.createdDate ?? d.created),
+    expiresDate: asStringOrNull(d.expiresDate ?? d.expires),
+    nameServers: asStringArray(d.nameServers ?? d.nameservers),
+  }));
+
+  const dns = parseSection<DnsData>(data.dns, (d) => ({
+    a: asStringArray(d.a ?? d.A),
+    aaaa: asStringArray(d.aaaa ?? d.AAAA),
+    mx: asStringArray(d.mx ?? d.MX),
+    ns: asStringArray(d.ns ?? d.NS),
+    txt: asStringArray(d.txt ?? d.TXT),
+  }));
+
+  const ssl = parseSection<SslData>(data.ssl ?? data.tls, (d) => ({
+    issuer: asStringOrNull(d.issuer),
+    validTo: asStringOrNull(d.validTo),
+    daysRemaining: asNumberOrNull(d.daysRemaining),
+    valid: asBoolOrNull(d.valid),
+  }));
+
+  const headers = parseSection<SecurityHeadersData>(data.headers ?? data.securityHeaders, (d) => ({
+    hsts: asBoolOrNull(d.hsts),
+    csp: asBoolOrNull(d.csp),
+    xContentTypeOptions: asBoolOrNull(d.xContentTypeOptions),
+    xFrameOptions: asBoolOrNull(d.xFrameOptions),
+    referrerPolicy: asBoolOrNull(d.referrerPolicy),
+    permissionsPolicy: asBoolOrNull(d.permissionsPolicy),
+    grade: asStringOrNull(d.grade),
+  }));
+
+  return { target, whois, dns, ssl, headers };
+}
+
+export async function fetchRecon(target: string): Promise<ReconResult> {
+  const params = new URLSearchParams({ target });
+  const res = await apiFetch(`/recon/lookup?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error(`Recon lookup failed (${res.status})`);
+  }
+  const raw = await res.json();
+  return parseReconResponse(raw, target);
+}
+@@@ENDFILE@@@
+@@@FILE: src/pages/wifi/WifiSafetyPage.tsx@@@
+import { useCallback, useState } from 'react';
+import { Wifi, ShieldAlert, ShieldQuestion, Radar, Lock, LockOpen, AlertTriangle, RefreshCw } from 'lucide-react';
+import { PageSweep } from '@/components/PageSweep';
+import { GlassCard } from '@/components/GlassCard';
+import { Button } from '@/components/Button';
+import { Badge } from '@/components/Badge';
+import { EmptyState } from '@/components/EmptyState';
+import { Skeleton } from '@/components/Skeleton';
+import { PsyberSurface } from '@/components/cyber/PsyberSurface';
+import { HudText } from '@/components/cyber/HudText';
+import { fetchWifiSafety, type WifiSafetyResponse, type FindingSeverity } from '@/lib/wifi-api';
+
+type Status = 'idle' | 'loading' | 'success' | 'error';
+
+const SECURITY_LABEL: Record<string, string> = {
+  open: 'Open',
+  wep: 'WEP',
+  wpa: 'WPA',
+  wpa2: 'WPA2',
+  wpa3: 'WPA3',
+  unknown: 'Unknown',
+};
+
+const SEVERITY_STYLES: Record<FindingSeverity, string> = {
+  info: 'border-cyan-400/30 bg-cyan-400/5 text-cyan-200',
+  suspicious: 'border-amber-400/30 bg-amber-400/5 text-amber-200',
+  dangerous: 'border-red-500/40 bg-red-500/10 text-red-200',
+};
+
+const SEVERITY_LABEL: Record<FindingSeverity, string> = {
+  info: 'INFO',
+  suspicious: 'SUSPICIOUS',
+  dangerous: 'DANGEROUS',
+};
+
+function isWeakSecurity(security: string) {
+  return security === 'open' || security === 'wep';
+}
+
+export function WifiSafetyPage() {
+  const [status, setStatus] = useState<Status>('idle');
+  const [data, setData] = useState<WifiSafetyResponse | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const runCheck = useCallback(async () => {
+    setStatus('loading');
+    setErrorMessage(null);
+    try {
+      const result = await fetchWifiSafety();
+      setData(result);
+      setStatus('success');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Something went wrong running the check.');
+      setStatus('error');
+    }
+  }, []);
+
+  return (
+    <PsyberSurface accent="violet">
+      <PageSweep />
+      <div className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+        <header className="anim-hud-rise mb-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="font-mono text-xs uppercase tracking-[0.3em] text-violet-300/70">
+              <HudText text="// passive network scan" />
+            </p>
+            <h1 className="anim-glitch-in mt-2 bg-gradient-to-r from-violet-300 via-fuchsia-200 to-violet-400 bg-clip-text text-4xl font-black tracking-tight text-transparent sm:text-5xl">
+              Wi-Fi Safety
+            </h1>
+            <p className="mt-2 max-w-xl text-sm text-white/50">
+              Passive, no-admin-rights scan of visible networks. Flags weak encryption and
+              heuristic evil-twin patterns — never raw packet capture.
+            </p>
+          </div>
+          <Wifi className="h-10 w-10 shrink-0 text-violet-300/60" aria-hidden="true" />
+        </header>
+
+        <div className="mb-8 flex flex-wrap items-center gap-4">
+          <Button onClick={runCheck} disabled={status === 'loading'} aria-busy={status === 'loading'}>
+            {status === 'loading' ? 'Scanning…' : 'Run safety check'}
+          </Button>
+          {status === 'success' && (
+            <button
+              type="button"
+              onClick={runCheck}
+              className="inline-flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-white/40 hover:text-violet-300"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> re-scan
+            </button>
+          )}
+        </div>
+
+        {status === 'idle' && (
+          <EmptyState
+            icon={Radar}
+            title="No scan run yet"
+            description="Run a safety check to see nearby networks and any findings."
+          />
+        )}
+
+        {status === 'loading' && (
+          <div className="flex flex-col items-center gap-6 py-16">
+            <div className="relative flex h-24 w-24 items-center justify-center">
+              <span className="anim-sweep-ring absolute inset-0 rounded-full border border-violet-400/40" />
+              <span className="anim-sweep-ring absolute inset-0 rounded-full border border-violet-400/40 [animation-delay:0.5s]" />
+              <Radar className="h-9 w-9 text-violet-300" />
+            </div>
+            <p className="font-mono text-xs uppercase tracking-[0.3em] text-violet-300/70">
+              reading visible networks…
+            </p>
+            <div className="w-full max-w-md space-y-2">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-4 w-5/6" />
+            </div>
+          </div>
+        )}
+
+        {status === 'error' && (
+          <GlassCard className="border-red-500/30 bg-red-500/5">
+            <div className="flex items-start gap-3 p-5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-300" />
+              <div>
+                <p className="font-semibold text-red-200">Scan failed</p>
+                <p className="mt-1 text-sm text-red-200/70">{errorMessage}</p>
+              </div>
+            </div>
+          </GlassCard>
+        )}
+
+        {status === 'success' && data && (
+          <div className="anim-hud-rise space-y-8">
+            <GlassCard className={data.mode === 'full-scan' ? 'border-emerald-400/20' : 'border-amber-400/30'}>
+              <div className="flex flex-col gap-2 p-5">
+                <Badge
+                  className={
+                    data.mode === 'full-scan'
+                      ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-200'
+                      : 'border-amber-400/40 bg-amber-400/10 text-amber-200'
+                  }
+                >
+                  {data.mode === 'full-scan' ? 'FULL SCAN' : 'CURRENT CONNECTION ONLY'}
+                </Badge>
+                {data.mode === 'current-connection-only' && (
+                  <p className="text-sm text-white/60">
+                    {data.fullScanUnavailableReason ??
+                      'A full nearby-network scan was unavailable on this device, so only the current connection could be checked.'}
+                  </p>
+                )}
+              </div>
+            </GlassCard>
+
+            <section aria-labelledby="networks-heading" className="space-y-3">
+              <h2 id="networks-heading" className="font-mono text-xs uppercase tracking-[0.25em] text-white/40">
+                Networks observed
+              </h2>
+              {data.networks.length === 0 ? (
+                <EmptyState icon={Wifi} title="No networks returned" description="The scan did not return any network observations." />
+              ) : (
+                <ul className="grid gap-3 sm:grid-cols-2">
+                  {data.networks.map((net, i) => (
+                    <li
+                      key={`${net.bssid ?? net.ssid}-${i}`}
+                      className="anim-hud-rise"
+                      style={{ animationDelay: `${Math.min(i * 0.05, 0.4)}s` }}
+                    >
+                      <GlassCard className={net.isCurrentConnection ? 'border-violet-400/40' : undefined}>
+                        <div className="space-y-2 p-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="truncate font-medium text-white">{net.ssid || '(hidden network)'}</p>
+                            {net.isCurrentConnection && (
+                              <Badge className="border-violet-400/40 bg-violet-400/10 text-violet-200">CONNECTED</Badge>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-white/50">
+                            <span className="inline-flex items-center gap-1">
+                              {isWeakSecurity(net.security) ? (
+                                <LockOpen className="h-3.5 w-3.5 text-red-300" />
+                              ) : (
+                                <Lock className="h-3.5 w-3.5 text-emerald-300" />
+                              )}
+                              {SECURITY_LABEL[net.security] ?? net.security}
+                            </span>
+                            {net.channel !== null && <span>CH {net.channel}</span>}
+                            {net.signalPercent !== null && <span>{net.signalPercent}% signal</span>}
+                          </div>
+                          {net.bssid && <p className="font-mono text-[11px] text-white/30">{net.bssid}</p>}
+                        </div>
+                      </GlassCard>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section aria-labelledby="findings-heading" className="space-y-3">
+              <h2 id="findings-heading" className="font-mono text-xs uppercase tracking-[0.25em] text-white/40">
+                Findings
+              </h2>
+              {data.findings.length === 0 ? (
+                <GlassCard>
+                  <div className="flex items-start gap-3 p-5">
+                    <ShieldQuestion className="mt-0.5 h-5 w-5 shrink-0 text-white/40" />
+                    <p className="text-sm text-white/60">
+                      No findings were returned for this scan. This does not confirm the network is
+                      safe — only that nothing matched the checks that were run.
+                    </p>
+                  </div>
+                </GlassCard>
+              ) : (
+                <ul className="space-y-2">
+                  {data.findings.map((finding, i) => (
+                    <li
+                      key={i}
+                      className={`anim-hud-rise rounded-lg border p-4 ${SEVERITY_STYLES[finding.severity]}`}
+                      style={{ animationDelay: `${Math.min(i * 0.05, 0.4)}s` }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <ShieldAlert className="h-4 w-4" />
+                        <span className="font-mono text-[10px] tracking-widest">{SEVERITY_LABEL[finding.severity]}</span>
+                      </div>
+                      <p className="mt-1.5 font-medium">{finding.label}</p>
+                      <p className="mt-0.5 text-sm opacity-80">{finding.detail}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+    </PsyberSurface>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/pages/wifi/SpeedTestPage.tsx@@@
+import { useCallback, useState } from 'react';
+import { Gauge, ArrowUpFromLine, Timer, Waves, AlertTriangle, RefreshCw } from 'lucide-react';
+import { PageSweep } from '@/components/PageSweep';
+import { GlassCard } from '@/components/GlassCard';
+import { Button } from '@/components/Button';
+import { EmptyState } from '@/components/EmptyState';
+import { PsyberSurface } from '@/components/cyber/PsyberSurface';
+import { HudText } from '@/components/cyber/HudText';
+import { runSpeedTest, type SpeedTestResult } from '@/lib/wifi-api';
+
+type Status = 'idle' | 'running' | 'success' | 'error';
+
+export function SpeedTestPage() {
+  const [status, setStatus] = useState<Status>('idle');
+  const [result, setResult] = useState<SpeedTestResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const start = useCallback(async () => {
+    if (status === 'running') return;
+    setStatus('running');
+    setErrorMessage(null);
+    try {
+      const data = await runSpeedTest();
+      setResult(data);
+      setStatus('success');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'The speed test could not be completed.');
+      setStatus('error');
+    }
+  }, [status]);
+
+  const noMeasurements =
+    result &&
+    result.downloadMbps === null &&
+    result.uploadMbps === null &&
+    result.pingMs === null &&
+    result.jitterMs === null;
+
+  return (
+    <PsyberSurface accent="cyan">
+      <PageSweep />
+      <div className="mx-auto w-full max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
+        <header className="anim-hud-rise mb-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="font-mono text-xs uppercase tracking-[0.3em] text-cyan-300/70">
+              <HudText text="// live throughput probe" />
+            </p>
+            <h1 className="anim-glitch-in mt-2 bg-gradient-to-r from-cyan-300 via-sky-200 to-cyan-400 bg-clip-text text-4xl font-black tracking-tight text-transparent sm:text-5xl">
+              Speed Test
+            </h1>
+            <p className="mt-2 max-w-xl text-sm text-white/50">
+              Runs a real transfer against a public test endpoint and takes several seconds. It
+              moves real data, so only run it when you mean to.
+            </p>
+          </div>
+          <Gauge className="h-10 w-10 shrink-0 text-cyan-300/60" aria-hidden="true" />
+        </header>
+
+        <div className="mb-10 flex flex-wrap items-center gap-4">
+          <Button onClick={start} disabled={status === 'running'} aria-busy={status === 'running'}>
+            {status === 'running' ? 'Running…' : status === 'success' ? 'Run again' : 'Start speed test'}
+          </Button>
+          {status === 'success' && (
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-white/40">
+              <RefreshCw className="h-3.5 w-3.5" /> last run complete
+            </span>
+          )}
+        </div>
+
+        {status === 'idle' && (
+          <EmptyState
+            icon={Gauge}
+            title="No test run yet"
+            description="Start a speed test to measure throughput and correlate it with signal strength."
+          />
+        )}
+
+        {status === 'running' && (
+          <div className="flex flex-col items-center gap-6 py-16">
+            <div className="relative h-40 w-40">
+              <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
+                <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(34,211,238,0.12)" strokeWidth="6" />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="42"
+                  fill="none"
+                  stroke="rgb(34,211,238)"
+                  strokeWidth="6"
+                  strokeLinecap="round"
+                  strokeDasharray={264}
+                  className="anim-dash-fill"
+                />
+              </svg>
+              <div className="absolute inset-0 flex items-center justify-center">
+                <Waves className="h-10 w-10 text-cyan-300" />
+              </div>
+              <style>{`
+                @keyframes dash-fill { from { stroke-dashoffset: 264; } to { stroke-dashoffset: 40; } }
+                .anim-dash-fill { stroke-dashoffset: 264; animation: dash-fill 3.2s ease-in-out infinite alternate; }
+                @media (prefers-reduced-motion: reduce) { .anim-dash-fill { animation: none; stroke-dashoffset: 120; } }
+              `}</style>
+            </div>
+            <p className="font-mono text-xs uppercase tracking-[0.3em] text-cyan-300/70">
+              transferring data, measuring throughput…
+            </p>
+          </div>
+        )}
+
+        {status === 'error' && (
+          <GlassCard className="border-red-500/30 bg-red-500/5">
+            <div className="flex items-start gap-3 p-5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-300" />
+              <div>
+                <p className="font-semibold text-red-200">Speed test failed</p>
+                <p className="mt-1 text-sm text-red-200/70">{errorMessage}</p>
+              </div>
+            </div>
+          </GlassCard>
+        )}
+
+        {status === 'success' && result && (
+          <div className="anim-hud-rise space-y-6">
+            {result.downloadMbps !== null && (
+              <div>
+                <p className="font-mono text-xs uppercase tracking-[0.25em] text-white/40">Download</p>
+                <p className="bg-gradient-to-r from-cyan-200 to-sky-300 bg-clip-text text-6xl font-black tabular-nums text-transparent">
+                  {result.downloadMbps}
+                  <span className="ml-2 text-xl text-white/40">Mbps</span>
+                </p>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              {result.uploadMbps !== null && (
+                <GlassCard>
+                  <div className="flex items-center gap-3 p-4">
+                    <ArrowUpFromLine className="h-5 w-5 text-cyan-300" />
+                    <div>
+                      <p className="text-xs uppercase tracking-wide text-white/40">Upload</p>
+                      <p className="text-lg font-semibold tabular-nums text-white">{result.uploadMbps} Mbps</p>
+                    </div>
+                  </div>
+                </GlassCard>
+              )}
+              {result.pingMs !== null && (
+                <GlassCard>
+                  <div className="flex items-center gap-3 p-4">
+                    <Timer className="h-5 w-5 text-cyan-300" />
+                    <div>
+                      <p className="text-xs uppercase tracking-wide text-white/40">Ping</p>
+                      <p className="text-lg font-semibold tabular-nums text-white">{result.pingMs} ms</p>
+                    </div>
+                  </div>
+                </GlassCard>
+              )}
+              {result.jitterMs !== null && (
+                <GlassCard>
+                  <div className="flex items-center gap-3 p-4">
+                    <Waves className="h-5 w-5 text-cyan-300" />
+                    <div>
+                      <p className="text-xs uppercase tracking-wide text-white/40">Jitter</p>
+                      <p className="text-lg font-semibold tabular-nums text-white">{result.jitterMs} ms</p>
+                    </div>
+                  </div>
+                </GlassCard>
+              )}
+            </div>
+
+            {(result.signalPercent !== null || result.correlationNote) && (
+              <GlassCard className="border-violet-400/20">
+                <div className="space-y-1 p-4">
+                  {result.signalPercent !== null && (
+                    <p className="text-sm text-white/60">
+                      Signal strength at time of test: <span className="font-semibold text-white">{result.signalPercent}%</span>
+                    </p>
+                  )}
+                  {result.correlationNote && <p className="text-sm text-white/60">{result.correlationNote}</p>}
+                </div>
+              </GlassCard>
+            )}
+
+            {noMeasurements && (
+              <EmptyState
+                icon={AlertTriangle}
+                title="No measurements returned"
+                description="The test completed but didn't return any recognizable measurement values."
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </PsyberSurface>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/pages/recon/ReconPage.tsx@@@
+import { useCallback, useState } from 'react';
+import type { ChangeEvent, FormEvent, ReactNode } from 'react';
+import { ScanSearch, Lock, LockOpen, Globe, ShieldCheck, AlertTriangle, FileText, RefreshCw } from 'lucide-react';
+import { PageSweep } from '@/components/PageSweep';
+import { GlassCard } from '@/components/GlassCard';
+import { Button } from '@/components/Button';
+import { Input } from '@/components/Input';
+import { EmptyState } from '@/components/EmptyState';
+import { Skeleton } from '@/components/Skeleton';
+import { PsyberSurface } from '@/components/cyber/PsyberSurface';
+import { HudText } from '@/components/cyber/HudText';
+import { fetchRecon, type ReconResult, type ReconSection } from '@/lib/recon-api';
+
+type Status = 'idle' | 'loading' | 'success' | 'error';
+
+function looksLikeTarget(value: string) {
+  const v = value.trim();
+  if (!v) return false;
+  return /^https?:\/\//i.test(v) || /^[a-z0-9.-]+\.[a-z]{2,}([/:?#].*)?$/i.test(v);
+}
+
+function SectionShell({
+  icon: Icon,
+  title,
+  delay,
+  children,
+}: {
+  icon: typeof Globe;
+  title: string;
+  delay: number;
+  children: ReactNode;
+}) {
+  return (
+    <div className="anim-hud-rise" style={{ animationDelay: `${delay}s` }}>
+      <GlassCard>
+        <div className="space-y-3 p-5">
+          <div className="flex items-center gap-2 border-b border-white/10 pb-3">
+            <Icon className="h-4 w-4 text-pink-300" />
+            <h3 className="font-mono text-xs uppercase tracking-[0.25em] text-white/60">{title}</h3>
+          </div>
+          {children}
+        </div>
+      </GlassCard>
+    </div>
+  );
+}
+
+function SectionBody<T>({ section, render }: { section: ReconSection<T>; render: (data: T) => ReactNode }) {
+  if (section.status === 'unavailable') {
+    return <p className="text-sm text-white/40">Not returned by this lookup.</p>;
+  }
+  if (section.status === 'failed') {
+    return (
+      <div className="flex items-start gap-2 text-amber-200/80">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <p className="text-sm">{section.error ?? 'This check failed independently of the others.'}</p>
+      </div>
+    );
+  }
+  return <>{section.data ? render(section.data) : null}</>;
+}
+
+export function ReconPage() {
+  const [target, setTarget] = useState('');
+  const [status, setStatus] = useState<Status>('idle');
+  const [result, setResult] = useState<ReconResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const submit = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      if (!looksLikeTarget(target)) {
+        setValidationError('Enter a domain or URL, e.g. example.com');
+        return;
+      }
+      setValidationError(null);
+      setStatus('loading');
+      setErrorMessage(null);
+      try {
+        const data = await fetchRecon(target.trim());
+        setResult(data);
+        setStatus('success');
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'The recon lookup could not be completed.');
+        setStatus('error');
+      }
+    },
+    [target],
+  );
+
+  return (
+    <PsyberSurface accent="magenta">
+      <PageSweep />
+      <div className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+        <header className="anim-hud-rise mb-8">
+          <p className="font-mono text-xs uppercase tracking-[0.3em] text-pink-300/70">
+            <HudText text="// domain intelligence lookup" />
+          </p>
+          <div className="mt-2 flex items-center gap-3">
+            <h1 className="anim-glitch-in bg-gradient-to-r from-pink-300 via-fuchsia-200 to-pink-400 bg-clip-text text-4xl font-black tracking-tight text-transparent sm:text-5xl">
+              Recon
+            </h1>
+            <ScanSearch className="h-9 w-9 text-pink-300/60" aria-hidden="true" />
+          </div>
+          <p className="mt-2 max-w-xl text-sm text-white/50">
+            Independent WHOIS, DNS, SSL, and security-header checks. This is informational
+            reconnaissance, not a penetration test — a clean result does not prove a site is secure.
+          </p>
+        </header>
+
+        <form onSubmit={submit} className="mb-10 flex flex-col gap-3 sm:flex-row" noValidate>
+          <div className="flex-1">
+            <label htmlFor="recon-target" className="sr-only">
+              Domain or URL
+            </label>
+            <Input
+              id="recon-target"
+              value={target}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => setTarget(e.target.value)}
+              placeholder="example.com or https://example.com"
+              aria-invalid={Boolean(validationError)}
+              aria-describedby={validationError ? 'recon-target-error' : undefined}
+            />
+            {validationError && (
+              <p id="recon-target-error" className="mt-1.5 text-xs text-red-300">
+                {validationError}
+              </p>
+            )}
+          </div>
+          <Button type="submit" disabled={status === 'loading'} aria-busy={status === 'loading'}>
+            {status === 'loading' ? 'Looking up…' : 'Run lookup'}
+          </Button>
+        </form>
+
+        {status === 'idle' && (
+          <EmptyState
+            icon={ScanSearch}
+            title="No lookup yet"
+            description="Enter a domain or URL to run WHOIS, DNS, SSL, and security-header checks."
+          />
+        )}
+
+        {status === 'loading' && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <GlassCard key={i}>
+                <div className="space-y-3 p-5">
+                  <div className="flex items-center gap-2">
+                    <Lock className="anim-caret h-4 w-4 text-pink-300/70" />
+                    <Skeleton className="h-3 w-24" />
+                  </div>
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-2/3" />
+                </div>
+              </GlassCard>
+            ))}
+          </div>
+        )}
+
+        {status === 'error' && (
+          <GlassCard className="border-red-500/30 bg-red-500/5">
+            <div className="flex items-start gap-3 p-5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-300" />
+              <div>
+                <p className="font-semibold text-red-200">Lookup failed</p>
+                <p className="mt-1 text-sm text-red-200/70">{errorMessage}</p>
+              </div>
+            </div>
+          </GlassCard>
+        )}
+
+        {status === 'success' && result && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <SectionShell icon={FileText} title="WHOIS" delay={0}>
+                <SectionBody
+                  section={result.whois}
+                  render={(w) => (
+                    <dl className="space-y-1.5 text-sm">
+                      {w.registrar && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-white/40">Registrar</dt>
+                          <dd className="text-white/80">{w.registrar}</dd>
+                        </div>
+                      )}
+                      {w.createdDate && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-white/40">Created</dt>
+                          <dd className="text-white/80">{w.createdDate}</dd>
+                        </div>
+                      )}
+                      {w.expiresDate && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-white/40">Expires</dt>
+                          <dd className="text-white/80">{w.expiresDate}</dd>
+                        </div>
+                      )}
+                      {w.nameServers.length > 0 && (
+                        <div className="pt-1 text-xs text-white/50">{w.nameServers.join(', ')}</div>
+                      )}
+                    </dl>
+                  )}
+                />
+              </SectionShell>
+
+              <SectionShell icon={Globe} title="DNS Records" delay={0.05}>
+                <SectionBody
+                  section={result.dns}
+                  render={(d) => (
+                    <div className="space-y-1.5 text-sm">
+                      {(
+                        [
+                          ['A', d.a],
+                          ['AAAA', d.aaaa],
+                          ['MX', d.mx],
+                          ['NS', d.ns],
+                          ['TXT', d.txt],
+                        ] as const
+                      ).map(([label, values]) =>
+                        values.length > 0 ? (
+                          <div key={label} className="flex justify-between gap-3">
+                            <dt className="shrink-0 text-white/40">{label}</dt>
+                            <dd className="truncate text-right text-white/80">{values.join(', ')}</dd>
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  )}
+                />
+              </SectionShell>
+
+              <SectionShell icon={ShieldCheck} title="SSL Certificate" delay={0.1}>
+                <SectionBody
+                  section={result.ssl}
+                  render={(s) => (
+                    <div className="space-y-1.5 text-sm">
+                      <div className="flex items-center gap-2">
+                        {s.valid ? (
+                          <Lock className="h-4 w-4 text-emerald-300" />
+                        ) : (
+                          <LockOpen className="h-4 w-4 text-red-300" />
+                        )}
+                        <span className="text-white/80">
+                          {s.valid ? 'Valid' : s.valid === false ? 'Invalid' : 'Unknown'}
+                        </span>
+                      </div>
+                      {s.issuer && <p className="text-white/50">Issuer: {s.issuer}</p>}
+                      {s.validTo && <p className="text-white/50">Expires: {s.validTo}</p>}
+                      {s.daysRemaining !== null && <p className="text-white/50">{s.daysRemaining} days remaining</p>}
+                    </div>
+                  )}
+                />
+              </SectionShell>
+
+              <SectionShell icon={ShieldCheck} title="Security Headers" delay={0.15}>
+                <SectionBody
+                  section={result.headers}
+                  render={(h) => (
+                    <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm">
+                      {(
+                        [
+                          ['HSTS', h.hsts],
+                          ['CSP', h.csp],
+                          ['X-Content-Type-Options', h.xContentTypeOptions],
+                          ['X-Frame-Options', h.xFrameOptions],
+                          ['Referrer-Policy', h.referrerPolicy],
+                          ['Permissions-Policy', h.permissionsPolicy],
+                        ] as const
+                      ).map(([label, present]) => (
+                        <li key={label} className="flex items-center gap-1.5 text-white/70">
+                          {present ? (
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                          ) : (
+                            <LockOpen className="h-3.5 w-3.5 shrink-0 text-white/30" />
+                          )}
+                          <span className="truncate text-xs">{label}</span>
+                        </li>
+                      ))}
+                      {h.grade && <li className="col-span-2 pt-1 text-xs text-white/40">Grade: {h.grade}</li>}
+                    </ul>
+                  )}
+                />
+              </SectionShell>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setStatus('idle')}
+              className="mt-6 inline-flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-white/40 hover:text-pink-300"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> new lookup
+            </button>
+          </>
+        )}
+      </div>
+    </PsyberSurface>
+  );
+}
+@@@ENDFILE@@@
+@@@FILE: src/App.tsx@@@
+// PATCH — not a full file replacement (source for the real App.tsx wasn't
+// provided). Apply these two changes to the existing src/App.tsx.
+
+// 1) Add these imports alongside the other page imports:
+import { WifiSafetyPage } from '@/pages/wifi/WifiSafetyPage';
+import { SpeedTestPage } from '@/pages/wifi/SpeedTestPage';
+import { ReconPage } from '@/pages/recon/ReconPage';
+
+// 2) Add these three <Route> entries inside the existing <Routes>, nested
+//    the same way as the existing dashboard / scam-message / code-vuln /
+//    job-offer / file-safety / metadata-cleaner routes, and BEFORE the
+//    existing catch-all redirect to "/". Do not duplicate nav links — the
+//    app's nav already has entries for these three paths.
+<Route path="/wifi-safety" element={<WifiSafetyPage />} />
+<Route path="/speed-test" element={<SpeedTestPage />} />
+<Route path="/recon" element={<ReconPage />} />
+
+// Leave all existing auth/AppShell wrapping, the auth store, AuthPage, and
+// every other route untouched.
+@@@ENDFILE@@@

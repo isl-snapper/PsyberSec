@@ -1,0 +1,1166 @@
+@@@FILE: src/vault/vault.module.ts@@@
+import { Module } from '@nestjs/common';
+import { VaultCryptoService } from './vault-crypto.service';
+import { VaultService } from './vault.service';
+import { VaultController } from './vault.controller';
+import { TotpService } from './totp.service';
+import { TotpController } from './totp.controller';
+
+// The password vault NEVER stores a plaintext password or the user's master
+// password itself — only a verifier hash of the master password (so we can
+// confirm it's correct at unlock time) and, separately, each vault entry
+// encrypted with a key DERIVED from that master password. If the master
+// password is forgotten, the vault is permanently unrecoverable by design —
+// that's the entire point of "zero-knowledge": even PsyberSec's own
+// database admin access cannot decrypt a user's vault contents.
+//
+// Crypto choice, confirmed during research for this module: Argon2id (key
+// derivation from the master password) + XChaCha20-Poly1305 (authenticated
+// encryption of each entry), both via libsodium — this is the same pattern
+// real open-source zero-knowledge password managers use, and is a more
+// specific, more correct choice than a generic "AES-256 or ChaCha20"
+// instruction, since AES/ChaCha20 alone are fast ciphers not meant to
+// derive keys directly from a human-chosen password; Argon2id exists
+// specifically to make that derivation slow and memory-hard against
+// brute-force. See vault-crypto.service.ts for the full implementation
+// and why libsodium-wrappers (WASM-based) was chosen over the native
+// argon2 npm package (which has had native-binding build friction on some
+// newer Node versions, confirmed during research).
+
+@Module({
+  controllers: [VaultController, TotpController],
+  providers: [VaultCryptoService, VaultService, TotpService],
+})
+export class VaultModule {}
+@@@ENDFILE@@@
+@@@FILE: src/vault/vault-crypto.service.ts@@@
+import { Injectable, OnModuleInit, BadRequestException } from '@nestjs/common';
+import sodium from 'libsodium-wrappers';
+
+// ALL vault cryptography lives in this one file. If a future session wants
+// to "optimize" or "simplify" the vault's encryption — don't, without
+// re-reading this file's comments in full first. This is the one place in
+// the codebase implementing the zero-knowledge guarantee the vault promises
+// the user.
+//
+// How it works, step by step:
+//   1. The user's master password NEVER reaches the database, in any form,
+//      not even hashed for storage as a login credential — only a
+//      "verifier" (see below) is stored, purely to confirm a later unlock
+//      attempt typed the right password.
+//   2. Argon2id derives a 32-byte symmetric key from (master password +
+//      a random per-user salt). Argon2id is deliberately slow and
+//      memory-hard — this is what makes offline brute-forcing the master
+//      password computationally expensive even if the database were
+//      somehow leaked.
+//   3. That derived key encrypts/decrypts each vault entry individually
+//      using XChaCha20-Poly1305 (an authenticated cipher: it detects
+//      tampering, not just confidentiality) via libsodium's
+//      crypto_secretbox_easy.
+//   4. The derived key is NEVER stored anywhere — it's recomputed from the
+//      master password every time the vault is unlocked, held only in
+//      memory for the duration of that request, then discarded.
+//
+// libsodium-wrappers was chosen over the native `argon2` npm package
+// specifically because it's WASM-based with no native compilation step —
+// confirmed during research as a real, current pain point for the argon2
+// package on some Node/platform combinations, and reusing the SAME library
+// for both Argon2id and XChaCha20-Poly1305 means one audited dependency
+// covers the whole vault, not two.
+
+@Injectable()
+export class VaultCryptoService implements OnModuleInit {
+  async onModuleInit() {
+    await sodium.ready; // libsodium-wrappers loads its WASM module asynchronously
+  }
+
+  generateSalt(): Uint8Array {
+    return sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
+  }
+
+  /**
+   * Derives a 32-byte symmetric key from the master password. This is the
+   * ONLY place Argon2id is invoked. The parameters chosen
+   * (OPSLIMIT_INTERACTIVE / MEMLIMIT_INTERACTIVE) balance security against
+   * not making every vault unlock take several seconds — appropriate for a
+   * password manager's unlock flow, which happens often, versus a one-time
+   * account signup hash.
+   */
+  deriveKey(masterPassword: string, salt: Uint8Array): Uint8Array {
+    return sodium.crypto_pwhash(
+      32,
+      masterPassword,
+      salt,
+      sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE,
+      sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE,
+      sodium.crypto_pwhash_ALG_ARGON2ID13,
+    );
+  }
+
+  /**
+   * A verifier: NOT the master password, NOT the derived encryption key.
+   * This is a value we can check against to confirm "did they type the
+   * right master password" WITHOUT storing anything that could directly
+   * decrypt vault contents on its own. Implemented as encrypting a fixed,
+   * known constant with the derived key — if decrypting it with a
+   * candidate key at unlock time succeeds and matches, the password was
+   * correct.
+   */
+  createVerifier(derivedKey: Uint8Array): string {
+    const constant = sodium.from_string('psybersec-vault-verifier');
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const ciphertext = sodium.crypto_secretbox_easy(constant, nonce, derivedKey);
+    return `${sodium.to_base64(nonce)}:${sodium.to_base64(ciphertext)}`;
+  }
+
+  verifyWithKey(derivedKey: Uint8Array, storedVerifier: string): boolean {
+    try {
+      const [nonceB64, ciphertextB64] = storedVerifier.split(':');
+      const nonce = sodium.from_base64(nonceB64);
+      const ciphertext = sodium.from_base64(ciphertextB64);
+      const decrypted = sodium.crypto_secretbox_open_easy(ciphertext, nonce, derivedKey);
+      return sodium.to_string(decrypted) === 'psybersec-vault-verifier';
+    } catch {
+      // crypto_secretbox_open_easy throws if the auth tag doesn't match —
+      // i.e. wrong key — which is the expected, normal outcome for a wrong
+      // master password, not an error state to log/alert on.
+      return false;
+    }
+  }
+
+  encryptEntry(plaintext: string, derivedKey: Uint8Array): string {
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const ciphertext = sodium.crypto_secretbox_easy(
+      sodium.from_string(plaintext),
+      nonce,
+      derivedKey,
+    );
+    return `${sodium.to_base64(nonce)}:${sodium.to_base64(ciphertext)}`;
+  }
+
+  decryptEntry(stored: string, derivedKey: Uint8Array): string {
+    const [nonceB64, ciphertextB64] = stored.split(':');
+    if (!nonceB64 || !ciphertextB64) {
+      throw new BadRequestException('Stored vault entry is malformed.');
+    }
+    try {
+      const nonce = sodium.from_base64(nonceB64);
+      const ciphertext = sodium.from_base64(ciphertextB64);
+      const decrypted = sodium.crypto_secretbox_open_easy(ciphertext, nonce, derivedKey);
+      return sodium.to_string(decrypted);
+    } catch {
+      throw new BadRequestException(
+        'Could not decrypt this entry — the master password may be incorrect, or the data was tampered with.',
+      );
+    }
+  }
+
+  saltToBase64(salt: Uint8Array): string {
+    return sodium.to_base64(salt);
+  }
+
+  saltFromBase64(b64: string): Uint8Array {
+    return sodium.from_base64(b64);
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/vault/vault.service.ts@@@
+import { Injectable, BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { eq, and } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { vaultMeta, vaultEntries } from '../database/schema';
+import { VaultCryptoService } from './vault-crypto.service';
+
+// Orchestrates vault setup/unlock/entry operations. The DERIVED KEY only
+// ever exists as a local variable within a single request's execution —
+// never cached, never returned to the client, never logged. Each operation
+// that needs to read/write an entry re-derives the key from the master
+// password passed in that same request (Argon2id is fast enough for this
+// at interactive-use parameters, by design — see vault-crypto.service.ts).
+
+export interface VaultEntryInput {
+  label: string; // e.g. "Gmail", "Bank login" — NOT encrypted, shown in the entry list
+  username: string;
+  password: string;
+  notes?: string;
+}
+
+export interface VaultEntryOutput extends VaultEntryInput {
+  id: string;
+}
+
+@Injectable()
+export class VaultService {
+  constructor(
+    @InjectDrizzle() private readonly db: NodePgDatabase,
+    private readonly crypto: VaultCryptoService,
+  ) {}
+
+  async isSetUp(userId: string): Promise<boolean> {
+    const rows = await this.db.select().from(vaultMeta).where(eq(vaultMeta.userId, userId));
+    return rows.length > 0;
+  }
+
+  async setUp(userId: string, masterPassword: string): Promise<void> {
+    if (await this.isSetUp(userId)) {
+      throw new BadRequestException('Vault is already set up for this account.');
+    }
+    if (masterPassword.length < 12) {
+      throw new BadRequestException(
+        'Master password must be at least 12 characters — this single password protects every entry in the vault.',
+      );
+    }
+    const salt = this.crypto.generateSalt();
+    const derivedKey = this.crypto.deriveKey(masterPassword, salt);
+    const verifier = this.crypto.createVerifier(derivedKey);
+
+    await this.db.insert(vaultMeta).values({
+      userId,
+      saltBase64: this.crypto.saltToBase64(salt),
+      verifier,
+    });
+  }
+
+  /** Confirms the master password is correct; returns the derived key for use within THIS request only. */
+  private async unlock(userId: string, masterPassword: string): Promise<Uint8Array> {
+    const rows = await this.db.select().from(vaultMeta).where(eq(vaultMeta.userId, userId));
+    const meta = rows[0];
+    if (!meta) {
+      throw new BadRequestException('Vault has not been set up yet.');
+    }
+    const salt = this.crypto.saltFromBase64(meta.saltBase64);
+    const derivedKey = this.crypto.deriveKey(masterPassword, salt);
+
+    if (!this.crypto.verifyWithKey(derivedKey, meta.verifier)) {
+      throw new UnauthorizedException('Incorrect master password.');
+    }
+    return derivedKey;
+  }
+
+  async listEntries(userId: string, masterPassword: string): Promise<VaultEntryOutput[]> {
+    const derivedKey = await this.unlock(userId, masterPassword);
+    const rows = await this.db.select().from(vaultEntries).where(eq(vaultEntries.userId, userId));
+
+    return rows.map((row) => ({
+      id: row.id,
+      label: row.label,
+      username: this.crypto.decryptEntry(row.encryptedUsername, derivedKey),
+      password: this.crypto.decryptEntry(row.encryptedPassword, derivedKey),
+      notes: row.encryptedNotes ? this.crypto.decryptEntry(row.encryptedNotes, derivedKey) : undefined,
+    }));
+  }
+
+  async addEntry(
+    userId: string,
+    masterPassword: string,
+    entry: VaultEntryInput,
+  ): Promise<{ id: string }> {
+    const derivedKey = await this.unlock(userId, masterPassword);
+
+    const [inserted] = await this.db
+      .insert(vaultEntries)
+      .values({
+        userId,
+        label: entry.label, // deliberately NOT encrypted — needed to show an entry list without unlocking each entry individually; never sensitive on its own (e.g. "Gmail", "Bank")
+        encryptedUsername: this.crypto.encryptEntry(entry.username, derivedKey),
+        encryptedPassword: this.crypto.encryptEntry(entry.password, derivedKey),
+        encryptedNotes: entry.notes ? this.crypto.encryptEntry(entry.notes, derivedKey) : null,
+      })
+      .returning({ id: vaultEntries.id });
+
+    return inserted;
+  }
+
+  async deleteEntry(userId: string, entryId: string): Promise<void> {
+    // No master password needed to DELETE (you don't need to read a secret
+    // to decide to remove it) — only to read or create one.
+    await this.db
+      .delete(vaultEntries)
+      .where(and(eq(vaultEntries.id, entryId), eq(vaultEntries.userId, userId)));
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/vault/vault.dto.ts@@@
+import { IsString, IsNotEmpty, MinLength, IsOptional, MaxLength } from 'class-validator';
+
+export class SetupVaultDto {
+  @IsString()
+  @MinLength(12)
+  masterPassword!: string;
+}
+
+export class UnlockVaultDto {
+  @IsString()
+  @IsNotEmpty()
+  masterPassword!: string;
+}
+
+export class AddVaultEntryDto {
+  @IsString()
+  @IsNotEmpty()
+  masterPassword!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  label!: string;
+
+  @IsString()
+  username!: string;
+
+  @IsString()
+  password!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string;
+}
+@@@ENDFILE@@@
+@@@FILE: src/vault/vault.controller.ts@@@
+import { Body, Controller, Post, Get, Delete, Param, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+import { RateLimit } from '../common/rate-limit.guard';
+import { VaultService } from './vault.service';
+import { SetupVaultDto, UnlockVaultDto, AddVaultEntryDto } from './vault.dto';
+
+@Controller('vault')
+export class VaultController {
+  constructor(private readonly vault: VaultService) {}
+
+  @Get('status')
+  async status(@CurrentUser() user: SupabaseUser) {
+    return { isSetUp: await this.vault.isSetUp(user.id) };
+  }
+
+  @Post('setup')
+  async setup(@Body() dto: SetupVaultDto, @CurrentUser() user: SupabaseUser) {
+    await this.vault.setUp(user.id, dto.masterPassword);
+    return { setUp: true };
+  }
+
+  // Tight rate limit — this is the route an attacker would hammer to brute-
+  // force the master password. Argon2id's own slowness is the primary
+  // defense; this is defense-in-depth on top of it.
+  @Post('unlock')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 10 }))
+  async unlock(@Body() dto: UnlockVaultDto, @CurrentUser() user: SupabaseUser) {
+    const entries = await this.vault.listEntries(user.id, dto.masterPassword);
+    return { entries };
+  }
+
+  @Post('entries')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 20 }))
+  async addEntry(@Body() dto: AddVaultEntryDto, @CurrentUser() user: SupabaseUser) {
+    return this.vault.addEntry(user.id, dto.masterPassword, {
+      label: dto.label,
+      username: dto.username,
+      password: dto.password,
+      notes: dto.notes,
+    });
+  }
+
+  @Delete('entries/:id')
+  async deleteEntry(@Param('id') id: string, @CurrentUser() user: SupabaseUser) {
+    await this.vault.deleteEntry(user.id, id);
+    return { deleted: true };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/vault/totp.service.ts@@@
+import { Injectable, BadRequestException } from '@nestjs/common';
+// otpauth: RFC 4226 (HOTP) / RFC 6238 (TOTP) compliant, generates the exact
+// otpauth:// URI format Google Authenticator / Authy / Microsoft
+// Authenticator scan — confirmed during research as the established,
+// well-maintained choice over several similar packages.
+import * as OTPAuth from 'otpauth';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { eq, and } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { totpSecrets } from '../database/schema';
+import { VaultCryptoService } from './vault-crypto.service';
+
+// TOTP secrets are stored encrypted using the SAME vault crypto (derived
+// key from the user's vault master password) — a TOTP seed is exactly as
+// sensitive as a vault password entry (anyone with it can generate valid
+// login codes for that account), so it gets the same zero-knowledge
+// protection, not a lesser one.
+
+@Injectable()
+export class TotpService {
+  constructor(
+    @InjectDrizzle() private readonly db: NodePgDatabase,
+    private readonly crypto: VaultCryptoService,
+  ) {}
+
+  /** Generates a new TOTP secret and the otpauth:// URI for the user to scan into THEIR OWN separate authenticator app (this is for storing codes for OTHER services inside PsyberSec's vault, not for 2FA on PsyberSec itself — that's handled by Supabase Auth). */
+  generateNewSecret(accountLabel: string): { secret: string; uri: string } {
+    const totp = new OTPAuth.TOTP({
+      issuer: 'PsyberSec',
+      label: accountLabel,
+      algorithm: 'SHA1', // SHA1 remains the de facto standard most authenticator apps expect, despite being succeeded by SHA256/512 in the RFC — using anything else breaks compatibility with Google Authenticator for the service the user is adding
+      digits: 6,
+      period: 30,
+      secret: new OTPAuth.Secret({ size: 20 }),
+    });
+    return { secret: totp.secret.base32, uri: totp.toString() };
+  }
+
+  async storeSecret(
+    userId: string,
+    masterPassword: string,
+    accountLabel: string,
+    base32Secret: string,
+  ): Promise<{ id: string }> {
+    const derivedKey = await this.deriveKeyForUser(userId, masterPassword);
+    const [inserted] = await this.db
+      .insert(totpSecrets)
+      .values({
+        userId,
+        accountLabel,
+        encryptedSecret: this.crypto.encryptEntry(base32Secret, derivedKey),
+      })
+      .returning({ id: totpSecrets.id });
+    return inserted;
+  }
+
+  /** Generates the CURRENT 6-digit code for one stored TOTP entry — this is what the user reads off and types into the other service's login. */
+  async getCurrentCode(
+    userId: string,
+    masterPassword: string,
+    entryId: string,
+  ): Promise<{ code: string; secondsRemaining: number }> {
+    const derivedKey = await this.deriveKeyForUser(userId, masterPassword);
+    const rows = await this.db
+      .select()
+      .from(totpSecrets)
+      .where(and(eq(totpSecrets.id, entryId), eq(totpSecrets.userId, userId)));
+    const row = rows[0];
+    if (!row) throw new BadRequestException('No such TOTP entry.');
+
+    const base32Secret = this.crypto.decryptEntry(row.encryptedSecret, derivedKey);
+    const totp = new OTPAuth.TOTP({
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      secret: OTPAuth.Secret.fromBase32(base32Secret),
+    });
+    const code = totp.generate();
+    const secondsRemaining = 30 - (Math.floor(Date.now() / 1000) % 30);
+    return { code, secondsRemaining };
+  }
+
+  async listEntries(userId: string): Promise<{ id: string; accountLabel: string }[]> {
+    // Labels only — doesn't need the master password, same reasoning as
+    // vault entry labels (vault.service.ts): a label like "GitHub" isn't
+    // itself sensitive, and showing the list without unlocking is better UX.
+    const rows = await this.db
+      .select({ id: totpSecrets.id, accountLabel: totpSecrets.accountLabel })
+      .from(totpSecrets)
+      .where(eq(totpSecrets.userId, userId));
+    return rows;
+  }
+
+  private async deriveKeyForUser(userId: string, masterPassword: string): Promise<Uint8Array> {
+    // Reuses the exact same unlock logic as the password vault — duplicating
+    // it here (rather than importing VaultService, which would create a
+    // circular-ish dependency between the two features for no real benefit)
+    // keeps this file self-contained; both read from the SAME vault_meta
+    // row, since there is only ever one master password per user governing
+    // both the password vault and TOTP secrets.
+    const { vaultMeta } = await import('../database/schema');
+    const rows = await this.db.select().from(vaultMeta).where(eq(vaultMeta.userId, userId));
+    const meta = rows[0];
+    if (!meta) throw new BadRequestException('Vault has not been set up yet.');
+
+    const salt = this.crypto.saltFromBase64(meta.saltBase64);
+    const derivedKey = this.crypto.deriveKey(masterPassword, salt);
+    if (!this.crypto.verifyWithKey(derivedKey, meta.verifier)) {
+      throw new BadRequestException('Incorrect master password.');
+    }
+    return derivedKey;
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/vault/totp.controller.ts@@@
+import { Body, Controller, Post, Get, Param, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+import { RateLimit } from '../common/rate-limit.guard';
+import { TotpService } from './totp.service';
+import { IsString, IsNotEmpty, MaxLength } from 'class-validator';
+
+class GenerateTotpDto {
+  @IsString() @IsNotEmpty() @MaxLength(100) accountLabel!: string;
+}
+
+class StoreTotpDto {
+  @IsString() @IsNotEmpty() masterPassword!: string;
+  @IsString() @IsNotEmpty() @MaxLength(100) accountLabel!: string;
+  @IsString() @IsNotEmpty() secret!: string;
+}
+
+class GetCodeDto {
+  @IsString() @IsNotEmpty() masterPassword!: string;
+}
+
+@Controller('vault/totp')
+export class TotpController {
+  constructor(private readonly totp: TotpService) {}
+
+  @Get('entries')
+  async listEntries(@CurrentUser() user: SupabaseUser) {
+    return this.totp.listEntries(user.id);
+  }
+
+  /** Generates a NEW secret, for when the user is adding 2FA for some OTHER account and wants PsyberSec to generate the secret itself (less common — usually the other service provides the secret/QR code instead, see storeSecret). */
+  @Post('generate')
+  generate(@Body() dto: GenerateTotpDto) {
+    return this.totp.generateNewSecret(dto.accountLabel);
+  }
+
+  @Post('entries')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 20 }))
+  async store(@Body() dto: StoreTotpDto, @CurrentUser() user: SupabaseUser) {
+    return this.totp.storeSecret(user.id, dto.masterPassword, dto.accountLabel, dto.secret);
+  }
+
+  @Post('entries/:id/code')
+  @UseGuards(RateLimit({ windowMs: 60_000, maxRequests: 30 })) // codes are needed frequently, but still bounded
+  async getCode(
+    @Param('id') id: string,
+    @Body() dto: GetCodeDto,
+    @CurrentUser() user: SupabaseUser,
+  ) {
+    return this.totp.getCurrentCode(user.id, dto.masterPassword, id);
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/billing/billing.module.ts@@@
+import { Module } from '@nestjs/common';
+import { StripeService } from './stripe.service';
+import { BillingController } from './billing.controller';
+import { StripeWebhookController } from './stripe-webhook.controller';
+
+// Stripe is used here strictly in TEST MODE for learning purposes (see
+// GUARD_PROJECT_SPEC.md — this is a practice feature, not a course
+// requirement). The flow: a hosted Stripe Checkout session (NOT a
+// custom-built card form — we never touch card details directly, which is
+// both simpler and the PCI-compliant-by-default approach), tied to our own
+// user via client_reference_id, confirmed asynchronously via a
+// signature-verified webhook rather than trusting the browser's redirect
+// alone (a user could close the tab or the redirect could be spoofed — the
+// webhook is the actual source of truth for "did they pay").
+
+@Module({
+  controllers: [BillingController, StripeWebhookController],
+  providers: [StripeService],
+})
+export class BillingModule {}
+@@@ENDFILE@@@
+@@@FILE: src/billing/stripe.service.ts@@@
+import { Injectable } from '@nestjs/common';
+import Stripe from 'stripe';
+
+// Single Stripe client instance, shared by both the checkout-creation and
+// webhook-handling controllers. Deliberately does NOT hardcode an
+// `apiVersion` string: as of stripe-node v11+, the SDK itself pins its
+// requests to the API version current at the time that SDK version was
+// released (confirmed during research) — hardcoding a version string here
+// would drift out of sync with what the installed package actually expects
+// and could silently mismatch the webhook endpoint's configured version.
+// Let the package manage this; only override apiVersion explicitly if a
+// specific, deliberate reason arises later.
+
+@Injectable()
+export class StripeService {
+  readonly client = new Stripe(process.env.STRIPE_SECRET_KEY!);
+
+  async createSubscriptionCheckoutSession(userId: string, successUrl: string, cancelUrl: string) {
+    return this.client.checkout.sessions.create({
+      mode: 'subscription',
+      line_items: [{ price: process.env.STRIPE_PRICE_ID_PRO!, quantity: 1 }],
+      client_reference_id: userId, // ties this checkout session to OUR user, read back in the webhook
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    });
+  }
+
+  constructWebhookEvent(rawBody: Buffer, signature: string): Stripe.Event {
+    return this.client.webhooks.constructEvent(
+      rawBody,
+      signature,
+      process.env.STRIPE_WEBHOOK_SECRET!,
+    );
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/billing/billing.controller.ts@@@
+import { Body, Controller, Post } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { SupabaseUser } from '../supabase/supabase-auth.strategy';
+import { IsString, IsNotEmpty, IsUrl } from 'class-validator';
+import { StripeService } from './stripe.service';
+
+class CreateCheckoutDto {
+  @IsString() @IsNotEmpty() @IsUrl({ require_tld: false }) successUrl!: string;
+  @IsString() @IsNotEmpty() @IsUrl({ require_tld: false }) cancelUrl!: string;
+}
+
+@Controller('billing')
+export class BillingController {
+  constructor(private readonly stripe: StripeService) {}
+
+  @Post('checkout')
+  async createCheckout(@Body() dto: CreateCheckoutDto, @CurrentUser() user: SupabaseUser) {
+    const session = await this.stripe.createSubscriptionCheckoutSession(
+      user.id,
+      dto.successUrl,
+      dto.cancelUrl,
+    );
+    // The browser is redirected to this URL by the frontend — we never
+    // render a card form ourselves, so no card data ever reaches our server.
+    return { checkoutUrl: session.url };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/billing/stripe-webhook.controller.ts@@@
+import {
+  Controller,
+  Post,
+  Req,
+  Headers,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { Public } from '@nestjs/authentication';
+import type { Request } from 'express';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { eq } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { subscriptions } from '../database/schema';
+import { StripeService } from './stripe.service';
+
+// Public (no Supabase auth) — Stripe itself calls this endpoint, not a
+// logged-in browser. The SIGNATURE VERIFICATION in constructWebhookEvent()
+// is what proves this request genuinely came from Stripe, not the Supabase
+// auth guard. This is why main.ts (Module 1) creates the Nest app with
+// `rawBody: true` — Stripe's signature check needs the EXACT raw bytes of
+// the request body, not Nest's already-parsed JSON object, or verification
+// fails even for a genuine Stripe request.
+//
+// Listens to a SPECIFIC, narrow set of events (confirmed during research as
+// the recommended practice — subscribing to "all events" is discouraged
+// and creates noise), rather than branching on every possible Stripe event
+// type.
+
+@Controller('billing/webhook')
+export class StripeWebhookController {
+  private readonly logger = new Logger(StripeWebhookController.name);
+
+  constructor(
+    private readonly stripe: StripeService,
+    @InjectDrizzle() private readonly db: NodePgDatabase,
+  ) {}
+
+  @Public()
+  @Post()
+  async handleWebhook(@Req() req: Request, @Headers('stripe-signature') signature: string) {
+    if (!signature) {
+      throw new BadRequestException('Missing stripe-signature header.');
+    }
+    if (!req.rawBody) {
+      // Would indicate main.ts's `rawBody: true` option (Module 1) was
+      // removed or misconfigured — fail loudly rather than attempt
+      // verification against a re-serialized (and therefore
+      // signature-mismatching) body.
+      throw new BadRequestException(
+        'Raw request body unavailable — check that the Nest app was created with rawBody: true.',
+      );
+    }
+
+    let event;
+    try {
+      event = this.stripe.constructWebhookEvent(req.rawBody, signature);
+    } catch (err) {
+      this.logger.warn(`Webhook signature verification failed: ${err instanceof Error ? err.message : err}`);
+      throw new BadRequestException('Invalid webhook signature.');
+    }
+
+    switch (event.type) {
+      case 'checkout.session.completed': {
+        const session = event.data.object as any;
+        const userId = session.client_reference_id;
+        const stripeCustomer = session.customer as string;
+        if (userId && stripeCustomer) {
+          await this.db
+            .insert(subscriptions)
+            .values({ stripeCustomer, userId, active: true })
+            .onConflictDoUpdate({
+              target: subscriptions.stripeCustomer,
+              set: { userId, active: true },
+            });
+        }
+        break;
+      }
+      case 'customer.subscription.updated':
+      case 'customer.subscription.deleted': {
+        const sub = event.data.object as any;
+        const active = sub.status === 'active' || sub.status === 'trialing';
+        await this.db
+          .update(subscriptions)
+          .set({
+            active,
+            expiresAt: sub.current_period_end
+              ? new Date(sub.current_period_end * 1000)
+              : null,
+          })
+          .where(eq(subscriptions.stripeCustomer, sub.customer as string));
+        break;
+      }
+      default:
+        // Any event type we didn't explicitly subscribe to in the Stripe
+        // dashboard shouldn't reach here, but if it does, acknowledge
+        // without acting rather than erroring — Stripe retries on non-2xx
+        // responses, and retrying an event we deliberately ignore wastes
+        // both sides' time.
+        this.logger.log(`Received unhandled Stripe event type: ${event.type}`);
+    }
+
+    return { received: true };
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: src/database/schema.ts@@@
+import { pgTable, text, uuid, boolean, timestamp, vector, index } from 'drizzle-orm/pg-core';
+
+// Supabase's own migrations (supabase/migrations/*.sql) are the source of
+// truth for the actual database schema. These Drizzle table definitions
+// only DESCRIBE those same tables so we can run typed, direct Postgres
+// queries through Drizzle.
+//
+// IMPORTANT: Drizzle queries against these tables do NOT go through row
+// level security automatically. Always filter explicitly, or use the
+// RowLevelSecurity helper (src/database/row-level-security.ts).
+//
+// This is the FINAL version of this file — Module 5 is the last module and
+// adds the vault/TOTP tables below. Nothing further should be added without
+// updating this same file (one schema.ts for the whole project).
+
+export const profiles = pgTable('profiles', {
+  id: uuid('id').primaryKey(),
+  displayName: text('display_name'),
+  plan: text('plan').notNull().default('free'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const scanHistory = pgTable('scan_history', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  featureType: text('feature_type').notNull(),
+  inputSummary: text('input_summary').notNull(),
+  riskLevel: text('risk_level').notNull(),
+  explanation: text('explanation').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptions = pgTable('subscriptions', {
+  stripeCustomer: text('stripe_customer').primaryKey(),
+  userId: uuid('user_id'),
+  active: boolean('active').notNull().default(false),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+});
+
+export const providerKeys = pgTable('provider_keys', {
+  userId: uuid('user_id').notNull(),
+  provider: text('provider').notNull(),
+  encryptedKey: text('encrypted_key').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const ragChunks = pgTable(
+  'rag_chunks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    corpus: text('corpus').notNull(),
+    content: text('content').notNull(),
+    sourceLabel: text('source_label').notNull(),
+    embedding: vector('embedding', { dimensions: 768 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    corpusIdx: index('rag_chunks_corpus_idx_drizzle').on(table.corpus),
+  }),
+);
+
+export const wifiObservations = pgTable('wifi_observations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  ssid: text('ssid').notNull(),
+  bssid: text('bssid'),
+  security: text('security').notNull(),
+  observedAt: timestamp('observed_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Module 5 additions below.
+
+export const vaultMeta = pgTable('vault_meta', {
+  userId: uuid('user_id').primaryKey(),
+  saltBase64: text('salt_base64').notNull(),
+  verifier: text('verifier').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const vaultEntries = pgTable('vault_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  label: text('label').notNull(), // NOT encrypted — see vault.service.ts comment
+  encryptedUsername: text('encrypted_username').notNull(),
+  encryptedPassword: text('encrypted_password').notNull(),
+  encryptedNotes: text('encrypted_notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const totpSecrets = pgTable('totp_secrets', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  accountLabel: text('account_label').notNull(), // NOT encrypted — e.g. "GitHub", shown in the list without unlocking
+  encryptedSecret: text('encrypted_secret').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+@@@ENDFILE@@@
+@@@FILE: supabase/migrations/00000000000007_vault_and_totp.sql@@@
+-- PsyberSec: zero-knowledge password vault and TOTP secret storage. Every
+-- sensitive field here is application-layer encrypted BEFORE it reaches
+-- Postgres (see src/vault/vault-crypto.service.ts) — row level security is
+-- still enabled as defense-in-depth, but the real protection is that even
+-- someone with raw database access sees only ciphertext for usernames,
+-- passwords, notes, and TOTP secrets.
+
+create table public.vault_meta (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  salt_base64 text not null,
+  verifier text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.vault_meta enable row level security;
+
+create policy "Users manage their own vault meta" on public.vault_meta
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create table public.vault_entries (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  label text not null,
+  encrypted_username text not null,
+  encrypted_password text not null,
+  encrypted_notes text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.vault_entries enable row level security;
+
+create policy "Users manage their own vault entries" on public.vault_entries
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create index vault_entries_user_id_idx on public.vault_entries (user_id);
+
+create table public.totp_secrets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  account_label text not null,
+  encrypted_secret text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.totp_secrets enable row level security;
+
+create policy "Users manage their own totp secrets" on public.totp_secrets
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create index totp_secrets_user_id_idx on public.totp_secrets (user_id);
+@@@ENDFILE@@@
+@@@FILE: src/app.module.ts@@@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthenticationModule } from '@nestjs/authentication';
+import { DrizzleModule } from '@nestjs/drizzle';
+import { drizzle } from 'drizzle-orm/node-postgres';
+
+import { appConfig } from './config/app.config';
+import { SupabaseAuth } from './supabase/supabase-auth.strategy';
+import { SupabaseService } from './supabase/supabase.service';
+import { MeController } from './me/me.controller';
+import { HealthController } from './health/health.controller';
+import { ProvidersModule } from './providers/providers.module';
+import { RagModule } from './rag/rag.module';
+import { DetectorsModule } from './detectors/detectors.module';
+import { FileSafetyModule } from './file-safety/file-safety.module';
+import { WifiModule } from './wifi/wifi.module';
+import { ReconModule } from './recon/recon.module';
+import { VaultModule } from './vault/vault.module';
+import { BillingModule } from './billing/billing.module';
+
+// FINAL app module — this is the file that actually wires together every
+// module across this whole project (1 through 5). This is the "main files
+// with shared feature code last" file requested for this module: every
+// feature in PsyberSec's backend is reachable through this one file's
+// imports array, in the order they were built.
+//
+// Module boundaries, for anyone picking this project up fresh:
+//   Module 1 — SupabaseAuth, SupabaseService, Drizzle wiring, shared schema
+//              (profiles, scan_history, subscriptions), hashing utils,
+//              rate-limit guard. Everything below depends on this.
+//   Module 2 — ProvidersModule (Gemini/OpenRouter, user-supplied keys),
+//              RagModule (shared pipeline + pgvector), DetectorsModule
+//              (scam message / code vuln / job offer).
+//   Module 3 — FileSafetyModule (static analysis + VirusTotal hash lookup +
+//              metadata cleaner). Never executes uploaded files.
+//   Module 4 — WifiModule (safety check + speed test — honest about the
+//              platform-dependent full-scan limitation, see its README),
+//              ReconModule (WHOIS/DNS/SSL/security headers).
+//   Module 5 — VaultModule (zero-knowledge password vault + TOTP),
+//              BillingModule (Stripe test-mode checkout + webhook).
+//
+// No module reaches into another's internals directly — each exposes only
+// what others need via its own exported providers (see each module's own
+// .module.ts for its exports array) or communicates through the shared
+// database schema (e.g. ScanHistoryService, used by Modules 2, 3).
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      load: [appConfig],
+    }),
+    AuthenticationModule.forRoot({}),
+    DrizzleModule.forRoot({
+      drizzle,
+      connection: process.env.DATABASE_URL!,
+    }),
+    ProvidersModule,
+    RagModule,
+    DetectorsModule,
+    FileSafetyModule,
+    WifiModule,
+    ReconModule,
+    VaultModule,
+    BillingModule,
+  ],
+  controllers: [MeController, HealthController],
+  providers: [SupabaseAuth, SupabaseService],
+})
+export class AppModule {}
+@@@ENDFILE@@@
+@@@FILE: package.json@@@
+{
+  "name": "psybersec-backend",
+  "version": "0.1.0",
+  "description": "PsyberSec - local-first cyber safety app backend",
+  "scripts": {
+    "build": "nest build",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:prod": "node dist/main",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio",
+    "seed:corpus": "ts-node scripts/seed-corpus.ts"
+  },
+  "dependencies": {
+    "@nestjs/authentication": "^0.1.0",
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/config": "^3.2.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/drizzle": "^0.1.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "drizzle-orm": "^0.32.0",
+    "exiftool-vendored": "^29.3.0",
+    "libsodium-wrappers": "^0.7.15",
+    "multer": "^1.4.5-lts.1",
+    "otpauth": "^9.3.4",
+    "pg": "^8.12.0",
+    "reflect-metadata": "^0.2.0",
+    "rxjs": "^7.8.1",
+    "stripe": "^18.0.0",
+    "whois-json": "^2.0.4"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.0",
+    "@types/libsodium-wrappers": "^0.7.14",
+    "@types/multer": "^1.4.11",
+    "@types/node": "^20.14.0",
+    "@types/pg": "^8.11.0",
+    "@types/whois-json": "^2.0.2",
+    "drizzle-kit": "^0.23.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.0"
+  }
+}
+@@@ENDFILE@@@
+@@@FILE: .env.example@@@
+# === PsyberSec backend environment ===
+# This is the FINAL, complete .env.example covering all five modules.
+
+# === Supabase ===
+# From: npx supabase status -o env (local), or your hosted project's dashboard
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_key_here
+SUPABASE_SECRET_KEY=sb_secret_your_key_here
+DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+
+# === App ===
+PORT=3000
+WEB_ORIGIN=http://localhost:5173
+NODE_ENV=development
+
+# === Stripe (TEST MODE ONLY — never put live keys here) ===
+# Get these from https://dashboard.stripe.com/test/apikeys
+STRIPE_SECRET_KEY=sk_test_your_key_here
+# From `stripe listen --forward-to localhost:3000/billing/webhook --print-secret`
+STRIPE_WEBHOOK_SECRET=whsec_your_webhook_secret_here
+# Create a test-mode recurring Price in the Stripe dashboard first
+STRIPE_PRICE_ID_PRO=price_your_test_price_id_here
+
+# === Encryption ===
+# Used to encrypt stored LLM provider API keys (Module 2) — NOT the vault's
+# own encryption, which derives its key from each user's own master
+# password instead (see src/vault/vault-crypto.service.ts). Generate with:
+#   openssl rand -base64 32
+VAULT_MASTER_KEY_SALT=replace_with_random_32_byte_base64_value
+
+# === Seeding script (Module 2) ===
+# A Gemini API key used ONLY by scripts/seed-corpus.ts to embed reference
+# corpus content — separate from any user's own stored key.
+SEED_GEMINI_API_KEY=your_key_for_running_the_seed_script_only
+@@@ENDFILE@@@
+@@@FILE: README_MODULE_5.md@@@
+# PsyberSec — Module 5: Password Vault, TOTP, Stripe, and Final Wiring
+
+This is the LAST module. `src/app.module.ts` (included above) now wires
+together every module from across the whole project — read that file's
+header comment for the full map of what lives where.
+
+## Password vault — the zero-knowledge design
+
+**The master password is never stored, in any form — not even hashed as a
+login credential.** Read `src/vault/vault-crypto.service.ts` in full before
+changing anything here; it's the one file implementing the entire
+zero-knowledge guarantee.
+
+Crypto choice, confirmed during research for this module: this follows the
+SAME pattern real open-source zero-knowledge password managers use —
+**Argon2id** (via libsodium) derives a symmetric key from the master
+password + a random per-user salt; **XChaCha20-Poly1305** (also via
+libsodium, `crypto_secretbox`) encrypts each vault entry with that derived
+key. This is more specific and more correct than a generic "AES-256 or
+ChaCha20" instruction: Argon2id exists specifically to make deriving a key
+from a human-chosen password slow and memory-hard against brute-force,
+which a fast general-purpose cipher like AES is not designed to do on its
+own.
+
+**Why libsodium-wrappers over the native `argon2` npm package**: confirmed
+during research that the native package has had real native-binding build
+friction on some Node/platform combinations. `libsodium-wrappers` is
+WASM-based — no compilation step — and already includes Argon2id (via
+`crypto_pwhash`) alongside XChaCha20-Poly1305, so one audited dependency
+covers both pieces instead of needing two separate crypto libraries.
+
+**The derived key is NEVER stored or cached anywhere** — it's recomputed
+from the master password on every single vault operation (unlock, add
+entry, read entries) and discarded at the end of that request. This is a
+deliberate tradeoff: slightly slower per-operation (Argon2id's whole point
+is to not be instant), but it means there is no "key at rest" to ever leak.
+
+- `GET /vault/status` — has this user set up a vault yet?
+- `POST /vault/setup` — first-time setup, requires 12+ character master password
+- `POST /vault/unlock` — requires the master password on EVERY call, returns decrypted entries
+- `POST /vault/entries` — add an entry (also requires master password, to derive the encryption key)
+- `DELETE /vault/entries/:id` — no master password needed (deleting doesn't require decrypting)
+
+## TOTP (2FA code generator)
+
+Uses `otpauth` (RFC 4226/6238 compliant, generates the exact `otpauth://`
+URI format Google Authenticator/Authy/Microsoft Authenticator scan —
+confirmed during research as the established, well-maintained choice).
+TOTP secrets are stored with the SAME vault encryption as passwords — a
+TOTP seed is exactly as sensitive as a password, so it gets identical
+protection, not a lesser tier.
+
+Note: this is for storing/generating 2FA codes for the user's OTHER
+accounts (GitHub, their bank, etc.) inside PsyberSec's vault — separate
+from PsyberSec's OWN login security, which is handled entirely by Supabase
+Auth (Module 1).
+
+- `GET /vault/totp/entries` — list labels only (no master password needed)
+- `POST /vault/totp/generate` — generates a NEW secret (for when PsyberSec itself generates the seed)
+- `POST /vault/totp/entries` — store a secret (requires master password)
+- `POST /vault/totp/entries/:id/code` — get the current 6-digit code (requires master password)
+
+## Stripe (test mode, learning exercise)
+
+Confirmed during research: **Hosted Stripe Checkout** (not a custom card
+form — we never touch raw card details) + **signature-verified webhook**
+as the actual source of truth for subscription state, rather than trusting
+the browser's post-payment redirect alone. The webhook controller is
+`@Public()` (no Supabase auth) because Stripe itself calls it — the
+signature check (`stripe.webhooks.constructEvent`) is what proves
+authenticity instead.
+
+**Critical dependency on Module 1**: `main.ts` creates the Nest app with
+`rawBody: true` specifically so this webhook can verify Stripe's signature
+against the exact raw bytes sent — if that option is ever removed, webhook
+verification will fail with a confusing error, not because the signature
+is genuinely wrong, but because Nest re-serialized the body first. Don't
+remove `rawBody: true` without updating this controller accordingly.
+
+Listens to only three event types (`checkout.session.completed`,
+`customer.subscription.updated`, `customer.subscription.deleted`) —
+confirmed during research as the recommended narrow set rather than
+subscribing to "all events."
+
+**API version**: deliberately NOT hardcoded. As of `stripe-node` v11+, the
+SDK pins its own requests to the API version current when that SDK version
+was released — confirmed during research. Overriding `apiVersion` manually
+would need to be kept in sync with the installed package version by hand;
+left alone, the package handles this correctly.
+
+- `POST /billing/checkout` — creates a Checkout session, returns the URL to redirect the browser to
+- `POST /billing/webhook` — Stripe calls this; never call it manually except via the Stripe CLI's `stripe trigger` for testing
+
+**This is a TEST-MODE-ONLY learning exercise** — no live Stripe keys should
+ever be used in this project (see `GUARD_PROJECT_SPEC.md`'s learning goals
+section: the point is learning webhooks/idempotency/state-sync patterns,
+not processing real payments).
+
+## Database/schema changes
+
+Three new tables: `vault_meta`, `vault_entries`, `totp_secrets` — all row
+level security enabled, all sensitive fields application-layer encrypted
+before reaching Postgres.
+
+## Setup steps
+
+1. Run Modules 1-4's setup first.
+2. `npm install` — adds `libsodium-wrappers` (+ types), `otpauth`, `stripe`,
+   and `ts-node` (for running the seed script via the new `npm run
+   seed:corpus` alias).
+3. Add `supabase/migrations/00000000000007_vault_and_totp.sql`, then
+   `npx supabase db reset`.
+4. `npx supabase gen types typescript --local > src/supabase/database.types.ts`
+5. For Stripe: create a free Stripe account, switch to TEST MODE, create a
+   recurring Price under Product Catalog, copy its `price_...` ID into
+   `STRIPE_PRICE_ID_PRO`. Install the Stripe CLI, run
+   `stripe listen --forward-to localhost:3000/billing/webhook` and copy the
+   printed `whsec_...` into `STRIPE_WEBHOOK_SECRET`.
+6. Test the vault:
